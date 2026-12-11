@@ -29,6 +29,7 @@
 #define rAboutAlert     128
 #define rSettingsDialog 129
 #define rSystemDialog   130
+#define rHarnessDialog  131
 
 /* Menu IDs & items */
 #define mApple          128
@@ -36,9 +37,11 @@
 
 #define mFile           129
 #define iClear          1
-#define iSettings       2
-#define iSystemPrompt   3
-#define iQuit           5
+#define iCompact        2
+#define iSettings       4
+#define iSystemPrompt   5
+#define iHarnessPrompt  6
+#define iQuit           8
 
 #define mEdit           130
 #define iCut            1
@@ -56,8 +59,10 @@
 #define kDlgApiKey      12
 #define kDlgReasoning   14
 #define kDlgMaxTokens   16
+#define kDlgCtxWindow   18
+#define kDlgCompactPct  20
 
-/* System Prompt dialog item numbers */
+/* System / Harness Prompt dialog item numbers */
 #define kSysPromptEdit  4
 
 /* Classic Mac font & control IDs */
@@ -99,10 +104,35 @@ static void PToC(ConstStr255Param src, char *dst, short dstSize)
     dst[n] = '\0';
 }
 
+static void FormatTokBadge(uint32_t n, char *out, size_t cap)
+{
+    if (n < 1000u) {
+        snprintf(out, cap, "%lu", (unsigned long)n);
+    } else if (n < 10000u) {
+        uint32_t tenths = (n + 50u) / 100u;
+        if ((tenths % 10u) == 0) {
+            snprintf(out, cap, "%luk", (unsigned long)(tenths / 10u));
+        } else {
+            snprintf(out, cap, "%lu.%luk", (unsigned long)(tenths / 10u),
+                     (unsigned long)(tenths % 10u));
+        }
+    } else {
+        snprintf(out, cap, "%luk", (unsigned long)((n + 500u) / 1000u));
+    }
+}
+
+static void SyncContextMeter(void)
+{
+    uint32_t used = 0, total = 0;
+    Scimitar_GetContextStats(&gClient, &used, &total, NULL, NULL);
+    ChatView_SetContext(&gChatView, used, total, gClient.prefs.autoCompactPct);
+}
+
 static void FormatReadyStatus(char *buf, size_t cap)
 {
-    snprintf(buf, cap, "Ready  |  %s @ %s:%u  (Return to send, Cmd-, Settings)",
-             gClient.prefs.model, gClient.prefs.host, (unsigned)gClient.prefs.port);
+    char shortModel[32];
+    Prefs_ShortModelName(gClient.prefs.model, shortModel, (short)sizeof(shortModel));
+    snprintf(buf, cap, "Ready  |  %s  (Cmd-, Settings)", shortModel);
 }
 
 static void DrawDefaultButtonOutline(Boolean active)
@@ -138,21 +168,25 @@ static pascal void ScrollActionProc(ControlHandle ctl, short part)
 static void OnStateChange(ScimitarUIState st, uint32_t metric, void *ctx)
 {
     char buf[160];
+    char shortModel[32];
     (void)ctx;
+
+    Prefs_ShortModelName(gClient.prefs.model, shortModel, (short)sizeof(shortModel));
+    SyncContextMeter();
 
     switch (st) {
     case SCIM_UI_READY:
         FormatReadyStatus(buf, sizeof(buf));
         ChatView_SetState(&gChatView, SCIM_UI_READY, metric, buf);
+        UpdateSendButton(false);
         break;
     case SCIM_UI_CONNECTING:
-        snprintf(buf, sizeof(buf), "Connecting to %s:%u...",
-                 gClient.prefs.host, (unsigned)gClient.prefs.port);
+        snprintf(buf, sizeof(buf), "Connecting to %s...", shortModel);
         ChatView_SetState(&gChatView, SCIM_UI_CONNECTING, metric, buf);
+        UpdateSendButton(true);
         break;
     case SCIM_UI_WORKING:
-        snprintf(buf, sizeof(buf), "Working -- waiting for %s...",
-                 gClient.prefs.model);
+        snprintf(buf, sizeof(buf), "Working -- %s...", shortModel);
         ChatView_SetState(&gChatView, SCIM_UI_WORKING, metric, buf);
         break;
     case SCIM_UI_THINKING:
@@ -161,12 +195,22 @@ static void OnStateChange(ScimitarUIState st, uint32_t metric, void *ctx)
         ChatView_SetState(&gChatView, SCIM_UI_THINKING, metric, buf);
         break;
     case SCIM_UI_STREAMING:
-        snprintf(buf, sizeof(buf), "Streaming from %s... (%lu chars)",
-                 gClient.prefs.model, (unsigned long)metric);
+        snprintf(buf, sizeof(buf), "Streaming %s... (%lu chars)",
+                 shortModel, (unsigned long)metric);
         ChatView_SetState(&gChatView, SCIM_UI_STREAMING, metric, buf);
         break;
+    case SCIM_UI_COMPACTING:
+        if (metric > 0) {
+            snprintf(buf, sizeof(buf), "Compacting context... (%lu)",
+                     (unsigned long)metric);
+        } else {
+            snprintf(buf, sizeof(buf), "Compacting context...");
+        }
+        ChatView_SetState(&gChatView, SCIM_UI_COMPACTING, metric, buf);
+        UpdateSendButton(true);
+        break;
     case SCIM_UI_ERROR:
-        /* Final error message is set in OnDone */
+        /* Final error message is set in OnDone / OnCompacted */
         break;
     }
 }
@@ -175,6 +219,7 @@ static void OnToken(const char *text, short len, void *ctx)
 {
     (void)ctx;
     ChatView_AppendAssistant(&gChatView, text, len);
+    SyncContextMeter();
 }
 
 static void OnDone(Boolean ok, const char *errMsg, void *ctx)
@@ -183,6 +228,7 @@ static void OnDone(Boolean ok, const char *errMsg, void *ctx)
     (void)ctx;
 
     ChatView_EndAssistant(&gChatView, ok, errMsg);
+    SyncContextMeter();
     if (!ok && errMsg && errMsg[0]) {
         ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errMsg);
     } else {
@@ -190,6 +236,42 @@ static void OnDone(Boolean ok, const char *errMsg, void *ctx)
         ChatView_SetState(&gChatView, SCIM_UI_READY, gClient.streamChars, buf);
     }
     UpdateSendButton(false);
+}
+
+static void OnCompacted(uint32_t beforeTokens, uint32_t afterTokens,
+                        Boolean ok, const char *errMsg,
+                        Boolean autoTriggered, void *ctx)
+{
+    char bStr[16], aStr[16], msg[160];
+    (void)ctx;
+
+    /* Drop any empty pending assistant placeholder so the compaction pill sits above the next reply */
+    if (gChatView.activeAssistantIdx >= 0 &&
+        gChatView.activeAssistantIdx < gChatView.bubbleCount &&
+        gChatView.bubbles[gChatView.activeAssistantIdx].textLen == 0) {
+        ChatView_EndAssistant(&gChatView, true, NULL);
+    }
+
+    SyncContextMeter();
+    if (ok) {
+        FormatTokBadge(beforeTokens, bStr, sizeof(bStr));
+        FormatTokBadge(afterTokens, aStr, sizeof(aStr));
+        snprintf(msg, sizeof(msg), "%s: %s -> %s tok (harness refreshed)",
+                 autoTriggered ? "Auto-compacted context" : "Compacted context",
+                 bStr, aStr);
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, msg);
+    } else if (errMsg && errMsg[0]) {
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_ERROR, errMsg);
+        ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errMsg);
+    }
+
+    if (gClient.state == SCIM_IDLE) {
+        if (ok) {
+            FormatReadyStatus(msg, sizeof(msg));
+            ChatView_SetState(&gChatView, SCIM_UI_READY, afterTokens, msg);
+        }
+        UpdateSendButton(false);
+    }
 }
 
 static void ClearChat(void)
@@ -202,9 +284,25 @@ static void ClearChat(void)
     ChatView_Clear(&gChatView);
     ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
                        "ScimitarHarness ready. Type a message below and press Return.");
+    SyncContextMeter();
     FormatReadyStatus(buf, sizeof(buf));
     ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
     UpdateSendButton(false);
+}
+
+static void CompactChatNow(void)
+{
+    char errBuf[128];
+    if (gClient.state != SCIM_IDLE) {
+        SysBeep(10);
+        return;
+    }
+    errBuf[0] = '\0';
+    if (!Scimitar_StartCompact(&gClient, errBuf, sizeof(errBuf))) {
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, errBuf);
+        return;
+    }
+    UpdateSendButton(true);
 }
 
 static void SendPrompt(void)
@@ -312,6 +410,10 @@ static void DoSettingsDialog(void)
     SetDlgText(dlg, kDlgReasoning, gClient.prefs.reasoningEffort);
     snprintf(tmp, sizeof(tmp), "%u", (unsigned)gClient.prefs.maxTokens);
     SetDlgText(dlg, kDlgMaxTokens, tmp);
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)gClient.prefs.contextWindow);
+    SetDlgText(dlg, kDlgCtxWindow, tmp);
+    snprintf(tmp, sizeof(tmp), "%u", (unsigned)gClient.prefs.autoCompactPct);
+    SetDlgText(dlg, kDlgCompactPct, tmp);
 
     SelectDialogItemText(dlg, kDlgHost, 0, 32767);
 
@@ -357,7 +459,17 @@ static void DoSettingsDialog(void)
         val = strtol(tmp, NULL, 10);
         if (val >= 16 && val <= 8192) gClient.prefs.maxTokens = (uint16_t)val;
 
+        GetDlgText(dlg, kDlgCtxWindow, tmp, sizeof(tmp));
+        val = strtol(tmp, NULL, 10);
+        if (val >= 256 && val <= 2000000) gClient.prefs.contextWindow = (uint32_t)val;
+
+        GetDlgText(dlg, kDlgCompactPct, tmp, sizeof(tmp));
+        val = strtol(tmp, NULL, 10);
+        if (val == 0 || (val >= 10 && val <= 95)) gClient.prefs.autoCompactPct = (uint8_t)val;
+
         Prefs_Save(&gClient.prefs);
+        Scimitar_RefreshContextEstimate(&gClient);
+        SyncContextMeter();
         FormatReadyStatus(tmp, sizeof(tmp));
         ChatView_SetState(&gChatView, SCIM_UI_READY, 0, tmp);
     }
@@ -391,6 +503,41 @@ static void DoSystemPromptDialog(void)
         strncpy(gClient.prefs.systemPrompt, tmp, sizeof(gClient.prefs.systemPrompt) - 1);
         gClient.prefs.systemPrompt[sizeof(gClient.prefs.systemPrompt) - 1] = '\0';
         Prefs_Save(&gClient.prefs);
+        Scimitar_RefreshContextEstimate(&gClient);
+        SyncContextMeter();
+    }
+
+    DisposeDialog(dlg);
+}
+
+static void DoHarnessPromptDialog(void)
+{
+    DialogPtr dlg;
+    short itemHit = 0;
+    char tmp[PREFS_HARNESS_MAX];
+
+    if (gClient.state != SCIM_IDLE) {
+        SysBeep(10);
+        return;
+    }
+
+    dlg = GetNewDialog(rHarnessDialog, NULL, (WindowPtr)-1);
+    if (!dlg) return;
+
+    SetDlgText(dlg, kSysPromptEdit, gClient.prefs.harnessPrompt);
+    SelectDialogItemText(dlg, kSysPromptEdit, 0, 32767);
+
+    do {
+        ModalDialog(NULL, &itemHit);
+    } while (itemHit != kDlgOK && itemHit != kDlgCancel);
+
+    if (itemHit == kDlgOK) {
+        GetDlgText(dlg, kSysPromptEdit, tmp, sizeof(tmp));
+        strncpy(gClient.prefs.harnessPrompt, tmp, sizeof(gClient.prefs.harnessPrompt) - 1);
+        gClient.prefs.harnessPrompt[sizeof(gClient.prefs.harnessPrompt) - 1] = '\0';
+        Prefs_Save(&gClient.prefs);
+        Scimitar_RefreshContextEstimate(&gClient);
+        SyncContextMeter();
     }
 
     DisposeDialog(dlg);
@@ -431,10 +578,12 @@ static void DoMenuCommand(long menuResult)
 
     case mFile:
         switch (item) {
-        case iClear:        ClearChat();            break;
-        case iSettings:     DoSettingsDialog();     break;
-        case iSystemPrompt: DoSystemPromptDialog(); break;
-        case iQuit:         gDone = true;           break;
+        case iClear:         ClearChat();             break;
+        case iCompact:       CompactChatNow();        break;
+        case iSettings:      DoSettingsDialog();      break;
+        case iSystemPrompt:  DoSystemPromptDialog();  break;
+        case iHarnessPrompt: DoHarnessPromptDialog(); break;
+        case iQuit:          gDone = true;            break;
         }
         break;
 
@@ -641,7 +790,7 @@ int main(void)
     ChatView_Init(&gChatView, gWindow, &kLogFrame, &kStatusRect, gScrollBar);
 
     loadedPrefs = Prefs_Load(&prefs);
-    Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone, NULL);
+    Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone, OnCompacted, NULL);
 
     if (loadedPrefs) {
         ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
@@ -651,6 +800,7 @@ int main(void)
                            "Welcome to ScimitarHarness! Open File -> Settings... (Cmd-,) to configure.");
     }
 
+    SyncContextMeter();
     FormatReadyStatus(statusBuf, sizeof(statusBuf));
     ChatView_SetState(&gChatView, SCIM_UI_READY, 0, statusBuf);
     DrawWindow(gWindow);

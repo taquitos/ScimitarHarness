@@ -20,6 +20,11 @@ _Static_assert(offsetof(TCPiopb, csParam.receive.rcvBuff) == 0x24, "rcvBuff offs
 _Static_assert(offsetof(TCPiopb, csParam.receive.rcvBuffLen) == 0x28, "rcvBuffLen offset");
 _Static_assert(sizeof(wdsEntry) == 6, "wdsEntry size");
 
+static Boolean StartChatInternal(ScimitarClient *c, const char *prompt,
+                                 char *errOut, short errOutSize);
+static Boolean StartCompactInternal(ScimitarClient *c, Boolean autoTriggered,
+                                    char *errOut, short errOutSize);
+
 Boolean Scimitar_ParseIPv4(const char *str, ip_addr *outIP)
 {
     unsigned int a, b, c, d;
@@ -29,6 +34,83 @@ Boolean Scimitar_ParseIPv4(const char *str, ip_addr *outIP)
     if (a > 255 || b > 255 || c > 255 || d > 255) return false;
     *outIP = ((ip_addr)a << 24) | ((ip_addr)b << 16) | ((ip_addr)c << 8) | (ip_addr)d;
     return true;
+}
+
+static uint32_t EstimateTextTokens(const char *s)
+{
+    size_t len;
+    if (!s || !s[0]) return 0;
+    len = strlen(s);
+    return (uint32_t)((len + 3) / 4);
+}
+
+static uint32_t EstimateContextTokens(const ScimitarClient *c)
+{
+    uint32_t tok = 0;
+    short i;
+
+    if (c->prefs.systemPrompt[0]) {
+        tok += EstimateTextTokens(c->prefs.systemPrompt) + 4;
+    }
+    if (c->needsHarnessPrompt && c->prefs.harnessPrompt[0]) {
+        tok += EstimateTextTokens(c->prefs.harnessPrompt) + 4;
+    }
+    for (i = 0; i < c->historyCount; i++) {
+        tok += EstimateTextTokens(c->history[i].text) + 4;
+    }
+    if (!c->isCompacting && c->state != SCIM_IDLE && c->streamChars > 0) {
+        tok += (c->streamChars + 3) / 4;
+    }
+    return tok;
+}
+
+void Scimitar_RefreshContextEstimate(ScimitarClient *c)
+{
+    if (!c->hasServerUsage) {
+        c->usedTokens = EstimateContextTokens(c);
+    }
+}
+
+void Scimitar_GetContextStats(const ScimitarClient *c,
+                              uint32_t *usedOut, uint32_t *totalOut,
+                              uint32_t *freeOut, uint16_t *pctOut)
+{
+    uint32_t total = c->prefs.contextWindow ? c->prefs.contextWindow : 32768;
+    uint32_t used = c->usedTokens;
+    uint32_t freeTok = (total > used) ? (total - used) : 0;
+    uint32_t pct;
+
+    if (used >= total) {
+        pct = 100;
+    } else if (total > 0) {
+        pct = (used * 100u + total / 2u) / total;
+        if (pct == 0 && used > 0) pct = 1;
+        if (pct > 100) pct = 100;
+    } else {
+        pct = 0;
+    }
+
+    if (usedOut)  *usedOut  = used;
+    if (totalOut) *totalOut = total;
+    if (freeOut)  *freeOut  = freeTok;
+    if (pctOut)   *pctOut   = (uint16_t)pct;
+}
+
+static Boolean ShouldAutoCompact(const ScimitarClient *c, uint32_t extraChars)
+{
+    uint32_t total = c->prefs.contextWindow;
+    uint32_t threshold;
+    uint32_t projected;
+
+    if (c->prefs.autoCompactPct == 0 || total == 0) return false;
+    if (c->historyCount < 2) return false;
+
+    threshold = (total / 100u) * (uint32_t)c->prefs.autoCompactPct +
+                ((total % 100u) * (uint32_t)c->prefs.autoCompactPct) / 100u;
+    if (threshold < 64) threshold = 64;
+
+    projected = c->usedTokens + (extraChars + 3u) / 4u;
+    return (projected >= threshold);
 }
 
 static Boolean EnsureIPP(ScimitarClient *c, char *errOut, short errOutSize)
@@ -165,49 +247,10 @@ static void AppendLiteral(char *dst, short cap, short *pos, const char *s)
     }
 }
 
-static Boolean BuildHTTPRequest(ScimitarClient *c)
+static Boolean WrapHTTPPost(ScimitarClient *c, const char *body, short bpos)
 {
-    static char body[SCIM_REQ_BUF_SIZE - 768];
-    char numBuf[32];
-    short bpos = 0;
-    short cap = (short)sizeof(body) - 1;
-    short i;
-    Boolean firstMsg = true;
-    int hdrLen;
     const char *path = c->prefs.path[0] == '/' ? c->prefs.path : "/v1/chat/completions";
-
-    AppendLiteral(body, cap, &bpos, "{\"model\":");
-    AppendJSONString(body, cap, &bpos, c->prefs.model);
-
-    snprintf(numBuf, sizeof(numBuf), ",\"stream\":true,\"max_tokens\":%u",
-             (unsigned)(c->prefs.maxTokens ? c->prefs.maxTokens : 512));
-    AppendLiteral(body, cap, &bpos, numBuf);
-
-    if (c->prefs.reasoningEffort[0]) {
-        AppendLiteral(body, cap, &bpos, ",\"reasoning_effort\":");
-        AppendJSONString(body, cap, &bpos, c->prefs.reasoningEffort);
-    }
-
-    AppendLiteral(body, cap, &bpos, ",\"messages\":[");
-
-    if (c->prefs.systemPrompt[0]) {
-        AppendLiteral(body, cap, &bpos, "{\"role\":\"system\",\"content\":");
-        AppendJSONString(body, cap, &bpos, c->prefs.systemPrompt);
-        AppendLiteral(body, cap, &bpos, "}");
-        firstMsg = false;
-    }
-
-    for (i = 0; i < c->historyCount; i++) {
-        if (!firstMsg) AppendLiteral(body, cap, &bpos, ",");
-        AppendLiteral(body, cap, &bpos, "{\"role\":");
-        AppendJSONString(body, cap, &bpos, c->history[i].role);
-        AppendLiteral(body, cap, &bpos, ",\"content\":");
-        AppendJSONString(body, cap, &bpos, c->history[i].text);
-        AppendLiteral(body, cap, &bpos, "}");
-        firstMsg = false;
-    }
-    AppendLiteral(body, cap, &bpos, "]}");
-    body[bpos] = '\0';
+    int hdrLen;
 
     if (c->prefs.apiKey[0]) {
         hdrLen = snprintf(
@@ -239,6 +282,100 @@ static Boolean BuildHTTPRequest(ScimitarClient *c)
     memcpy(c->reqBuf + hdrLen, body, (size_t)bpos);
     c->reqLen = (uint16_t)(hdrLen + bpos);
     return true;
+}
+
+/* Shared scratch buffers to keep 68k .bss footprint small for Open Transport */
+static char sHttpBody[SCIM_REQ_BUF_SIZE - 768];
+static char sCompactTranscript[SCIM_REQ_BUF_SIZE - 2048];
+
+static Boolean BuildHTTPRequest(ScimitarClient *c)
+{
+    char numBuf[32];
+    short bpos = 0;
+    short cap = (short)sizeof(sHttpBody) - 1;
+    short i;
+    Boolean firstMsg = true;
+
+    AppendLiteral(sHttpBody, cap, &bpos, "{\"model\":");
+    AppendJSONString(sHttpBody, cap, &bpos, c->prefs.model);
+
+    snprintf(numBuf, sizeof(numBuf), ",\"stream\":true,\"max_tokens\":%u",
+             (unsigned)(c->prefs.maxTokens ? c->prefs.maxTokens : 512));
+    AppendLiteral(sHttpBody, cap, &bpos, numBuf);
+
+    if (c->prefs.reasoningEffort[0]) {
+        AppendLiteral(sHttpBody, cap, &bpos, ",\"reasoning_effort\":");
+        AppendJSONString(sHttpBody, cap, &bpos, c->prefs.reasoningEffort);
+    }
+
+    AppendLiteral(sHttpBody, cap, &bpos, ",\"messages\":[");
+
+    if (c->prefs.systemPrompt[0]) {
+        AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":\"system\",\"content\":");
+        AppendJSONString(sHttpBody, cap, &bpos, c->prefs.systemPrompt);
+        AppendLiteral(sHttpBody, cap, &bpos, "}");
+        firstMsg = false;
+    }
+
+    for (i = 0; i < c->historyCount; i++) {
+        if (!firstMsg) AppendLiteral(sHttpBody, cap, &bpos, ",");
+        AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":");
+        AppendJSONString(sHttpBody, cap, &bpos, c->history[i].role);
+        AppendLiteral(sHttpBody, cap, &bpos, ",\"content\":");
+        AppendJSONString(sHttpBody, cap, &bpos, c->history[i].text);
+        AppendLiteral(sHttpBody, cap, &bpos, "}");
+        firstMsg = false;
+    }
+    AppendLiteral(sHttpBody, cap, &bpos, "]}");
+    sHttpBody[bpos] = '\0';
+
+    return WrapHTTPPost(c, sHttpBody, bpos);
+}
+
+static Boolean BuildCompactRequest(ScimitarClient *c)
+{
+    char numBuf[32];
+    short tpos = 0;
+    short tcap = (short)sizeof(sCompactTranscript) - 1;
+    short bpos = 0;
+    short cap = (short)sizeof(sHttpBody) - 1;
+    short i;
+    uint16_t maxTok = c->prefs.maxTokens ? c->prefs.maxTokens : 512;
+    if (maxTok > 320) maxTok = 320;
+
+    AppendLiteral(sCompactTranscript, tcap, &tpos, "Conversation to compact:\r\r");
+    for (i = 0; i < c->historyCount; i++) {
+        AppendLiteral(sCompactTranscript, tcap, &tpos,
+                      (strcmp(c->history[i].role, "assistant") == 0) ? "Assistant: " : "User: ");
+        AppendLiteral(sCompactTranscript, tcap, &tpos, c->history[i].text);
+        AppendLiteral(sCompactTranscript, tcap, &tpos, "\r\r");
+    }
+    AppendLiteral(sCompactTranscript, tcap, &tpos,
+                  "Summarize the key facts, decisions, user preferences, and open tasks "
+                  "above into a concise plain-text memory block under 150 words.");
+    sCompactTranscript[tpos] = '\0';
+
+    AppendLiteral(sHttpBody, cap, &bpos, "{\"model\":");
+    AppendJSONString(sHttpBody, cap, &bpos, c->prefs.model);
+
+    snprintf(numBuf, sizeof(numBuf), ",\"stream\":true,\"max_tokens\":%u", (unsigned)maxTok);
+    AppendLiteral(sHttpBody, cap, &bpos, numBuf);
+
+    if (c->prefs.reasoningEffort[0]) {
+        AppendLiteral(sHttpBody, cap, &bpos, ",\"reasoning_effort\":");
+        AppendJSONString(sHttpBody, cap, &bpos, c->prefs.reasoningEffort);
+    }
+
+    AppendLiteral(sHttpBody, cap, &bpos,
+                  ",\"messages\":[{\"role\":\"system\",\"content\":"
+                  "\"You are a conversation context compactor. Write a concise plain-text "
+                  "summary preserving important facts, names, decisions, and open tasks. "
+                  "No markdown formatting.\"},{\"role\":\"user\",\"content\":");
+    AppendJSONString(sHttpBody, cap, &bpos, sCompactTranscript);
+    AppendLiteral(sHttpBody, cap, &bpos, "}]}");
+    sHttpBody[bpos] = '\0';
+
+    return WrapHTTPPost(c, sHttpBody, bpos);
 }
 
 static void EmitMacCodepoint(char *out, short outCap, short *outLen, uint32_t cp)
@@ -355,6 +492,20 @@ static const char *FindJSONKey(const char *start, const char *key)
     return NULL;
 }
 
+static Boolean ParseJSONUint32(const char *p, uint32_t *out)
+{
+    uint32_t val = 0;
+    Boolean any = false;
+    if (!p) return false;
+    while (*p >= '0' && *p <= '9') {
+        val = val * 10u + (uint32_t)(*p - '0');
+        p++;
+        any = true;
+    }
+    if (any && out) *out = val;
+    return any;
+}
+
 static void NotifyState(ScimitarClient *c, ScimitarUIState st, uint32_t metric)
 {
     c->uiState = st;
@@ -366,6 +517,7 @@ static void NotifyState(ScimitarClient *c, ScimitarUIState st, uint32_t metric)
 static void HandleSSELine(ScimitarClient *c, const char *line)
 {
     const char *p = line;
+    const char *usage;
     const char *delta;
     const char *content;
     const char *reasoning;
@@ -378,6 +530,24 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
     if (strncmp(p, "[DONE]", 6) == 0) {
         c->sseDone = true;
         return;
+    }
+
+    /* Parse exact server usage block when present (even on usage-only final chunks) */
+    usage = FindJSONKey(p, "usage");
+    if (usage && *usage == '{' && !c->isCompacting) {
+        uint32_t tot = 0, pt = 0, ct = 0;
+        if (ParseJSONUint32(FindJSONKey(usage + 1, "total_tokens"), &tot) && tot > 0) {
+            c->lastServerTotalTokens = tot;
+            c->hasServerUsage = true;
+            c->usedTokens = tot;
+        } else if (ParseJSONUint32(FindJSONKey(usage + 1, "prompt_tokens"), &pt)) {
+            ParseJSONUint32(FindJSONKey(usage + 1, "completion_tokens"), &ct);
+            if (pt + ct > 0) {
+                c->lastServerTotalTokens = pt + ct;
+                c->hasServerUsage = true;
+                c->usedTokens = pt + ct;
+            }
+        }
     }
 
     delta = FindJSONKey(p, "delta");
@@ -397,7 +567,9 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
         }
         if (rlen > 0) {
             c->thinkingChars += rlen;
-            if (!c->gotAnyToken) {
+            if (c->isCompacting) {
+                NotifyState(c, SCIM_UI_COMPACTING, c->thinkingChars + c->streamChars);
+            } else if (!c->gotAnyToken) {
                 NotifyState(c, SCIM_UI_THINKING, c->thinkingChars);
             }
         }
@@ -447,7 +619,7 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
         short copyLen = dlen;
         c->gotAnyToken = true;
         c->streamChars += (uint32_t)dlen;
-        NotifyState(c, SCIM_UI_STREAMING, c->streamChars);
+
         if (c->curReplyLen + copyLen >= (short)sizeof(c->curReply) - 1) {
             copyLen = (short)(sizeof(c->curReply) - 1 - c->curReplyLen);
         }
@@ -456,8 +628,17 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
             c->curReplyLen += copyLen;
             c->curReply[c->curReplyLen] = '\0';
         }
-        if (c->onToken) {
-            c->onToken(decoded, dlen, c->cbCtx);
+
+        if (c->isCompacting) {
+            NotifyState(c, SCIM_UI_COMPACTING, c->streamChars);
+        } else {
+            if (!c->hasServerUsage) {
+                c->usedTokens = c->baseTokens + (c->streamChars + 3u) / 4u;
+            }
+            NotifyState(c, SCIM_UI_STREAMING, c->streamChars);
+            if (c->onToken) {
+                c->onToken(decoded, dlen, c->cbCtx);
+            }
         }
     }
 }
@@ -531,67 +712,12 @@ static void IssueNextRecv(ScimitarClient *c)
     PBControlAsync((ParmBlkPtr)&c->pb);
 }
 
-static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
+static Boolean OpenPreparedRequest(ScimitarClient *c, ip_addr remoteIP,
+                                   ScimitarUIState initialUI,
+                                   char *errOut, short errOutSize)
 {
-    if (c->lineLen > 0 && !c->inHeaders && c->httpStatus == 200) {
-        ProcessLine(c);
-    }
-    if (ok && c->curReplyLen > 0) {
-        PushHistory(c, "assistant", c->curReply);
-    }
-    ResetStreamConn(c, !ok);
-    NotifyState(c, ok ? SCIM_UI_READY : SCIM_UI_ERROR, c->streamChars);
-    if (c->onDone) {
-        c->onDone(ok, errMsg, c->cbCtx);
-    }
-}
-
-void Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
-                   ScimitarStateCallback onState,
-                   ScimitarTokenCallback onToken,
-                   ScimitarDoneCallback onDone, void *ctx)
-{
-    memset(c, 0, sizeof(*c));
-    c->prefs = *prefs;
-    c->uiState = SCIM_UI_READY;
-    c->onState = onState;
-    c->onToken = onToken;
-    c->onDone = onDone;
-    c->cbCtx = ctx;
-}
-
-void Scimitar_ClearHistory(ScimitarClient *c)
-{
-    c->historyCount = 0;
-}
-
-Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
-                           char *errOut, short errOutSize)
-{
-    ip_addr remoteIP;
     TCPiopb createPB;
     OSErr err;
-
-    if (c->state != SCIM_IDLE) {
-        if (errOut) snprintf(errOut, errOutSize, "Already busy.");
-        return false;
-    }
-    if (!Scimitar_ParseIPv4(c->prefs.host, &remoteIP)) {
-        if (errOut) {
-            snprintf(errOut, errOutSize,
-                     "Invalid IPv4 host '%s' (open File -> Settings).", c->prefs.host);
-        }
-        return false;
-    }
-    if (!EnsureIPP(c, errOut, errOutSize)) {
-        return false;
-    }
-
-    PushHistory(c, "user", prompt);
-    if (!BuildHTTPRequest(c)) {
-        if (errOut) snprintf(errOut, errOutSize, "Request too large.");
-        return false;
-    }
 
     /* Reuse one MacTCP stream across turns so Open Transport never runs out of streams */
     if (!c->stream) {
@@ -645,9 +771,226 @@ Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
     c->pb.ioResult = inProgress;
 
     c->state = SCIM_CONNECTING;
-    NotifyState(c, SCIM_UI_CONNECTING, 0);
+    NotifyState(c, initialUI, 0);
     PBControlAsync((ParmBlkPtr)&c->pb);
     return true;
+}
+
+static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
+{
+    if (c->lineLen > 0 && !c->inHeaders && c->httpStatus == 200) {
+        ProcessLine(c);
+    }
+
+    if (c->isCompacting) {
+        Boolean wasAuto = c->compactAutoTriggered;
+        uint32_t beforeTok = c->compactBeforeTokens;
+        Boolean hadPending = c->hasPendingPrompt;
+        char nextPrompt[SCIM_MAX_MSG_LEN];
+
+        if (hadPending) {
+            strncpy(nextPrompt, c->pendingPrompt, sizeof(nextPrompt) - 1);
+            nextPrompt[sizeof(nextPrompt) - 1] = '\0';
+        }
+        c->hasPendingPrompt = false;
+        c->isCompacting = false;
+        c->compactAutoTriggered = false;
+
+        ResetStreamConn(c, !ok);
+
+        if (ok && c->curReplyLen > 0) {
+            static char summaryBlock[SCIM_MAX_MSG_LEN];
+            snprintf(summaryBlock, sizeof(summaryBlock),
+                     "[Compacted conversation summary]\r%s", c->curReply);
+            c->historyCount = 0;
+            PushHistory(c, "user", summaryBlock);
+            PushHistory(c, "assistant",
+                        "Understood. I have the compacted conversation summary.");
+            /* Re-arm harness prompt so it gets sent with the very next user message */
+            c->needsHarnessPrompt = true;
+            c->hasServerUsage = false;
+            c->usedTokens = EstimateContextTokens(c);
+            c->compactionCount++;
+
+            if (c->onCompacted) {
+                c->onCompacted(beforeTok, c->usedTokens, true, NULL, wasAuto, c->cbCtx);
+            }
+
+            if (hadPending) {
+                char errBuf[128];
+                errBuf[0] = '\0';
+                if (!StartChatInternal(c, nextPrompt, errBuf, sizeof(errBuf))) {
+                    NotifyState(c, SCIM_UI_ERROR, 0);
+                    if (c->onDone) c->onDone(false, errBuf, c->cbCtx);
+                }
+                return;
+            }
+            NotifyState(c, SCIM_UI_READY, c->usedTokens);
+            return;
+        }
+
+        /* Compaction failed: preserve existing history */
+        if (c->onCompacted) {
+            c->onCompacted(beforeTok, c->usedTokens, false,
+                           errMsg ? errMsg : "Compaction returned empty summary.",
+                           wasAuto, c->cbCtx);
+        }
+        if (hadPending) {
+            char errBuf[128];
+            errBuf[0] = '\0';
+            if (!StartChatInternal(c, nextPrompt, errBuf, sizeof(errBuf))) {
+                NotifyState(c, SCIM_UI_ERROR, 0);
+                if (c->onDone) c->onDone(false, errBuf, c->cbCtx);
+            }
+            return;
+        }
+        NotifyState(c, SCIM_UI_ERROR, 0);
+        return;
+    }
+
+    if (ok && c->curReplyLen > 0) {
+        PushHistory(c, "assistant", c->curReply);
+    }
+    if (!c->hasServerUsage) {
+        c->usedTokens = EstimateContextTokens(c);
+    }
+    ResetStreamConn(c, !ok);
+    NotifyState(c, ok ? SCIM_UI_READY : SCIM_UI_ERROR, c->streamChars);
+    if (c->onDone) {
+        c->onDone(ok, errMsg, c->cbCtx);
+    }
+
+    /* Post-turn auto-compact if context usage reached configured threshold */
+    if (ok && ShouldAutoCompact(c, 0)) {
+        char errBuf[128];
+        StartCompactInternal(c, true, errBuf, sizeof(errBuf));
+    }
+}
+
+void Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
+                   ScimitarStateCallback onState,
+                   ScimitarTokenCallback onToken,
+                   ScimitarDoneCallback onDone,
+                   ScimitarCompactCallback onCompacted, void *ctx)
+{
+    memset(c, 0, sizeof(*c));
+    c->prefs = *prefs;
+    c->uiState = SCIM_UI_READY;
+    c->needsHarnessPrompt = true;
+    c->onState = onState;
+    c->onToken = onToken;
+    c->onDone = onDone;
+    c->onCompacted = onCompacted;
+    c->cbCtx = ctx;
+    c->usedTokens = EstimateContextTokens(c);
+}
+
+void Scimitar_ClearHistory(ScimitarClient *c)
+{
+    c->historyCount = 0;
+    c->needsHarnessPrompt = true;
+    c->hasPendingPrompt = false;
+    c->hasServerUsage = false;
+    c->lastServerTotalTokens = 0;
+    c->usedTokens = EstimateContextTokens(c);
+}
+
+static Boolean StartChatInternal(ScimitarClient *c, const char *prompt,
+                                 char *errOut, short errOutSize)
+{
+    ip_addr remoteIP;
+    static char combined[SCIM_MAX_MSG_LEN];
+    const char *msgToPush = prompt;
+
+    if (!Scimitar_ParseIPv4(c->prefs.host, &remoteIP)) {
+        if (errOut) {
+            snprintf(errOut, errOutSize,
+                     "Invalid IPv4 host '%s' (open File -> Settings).", c->prefs.host);
+        }
+        return false;
+    }
+    if (!EnsureIPP(c, errOut, errOutSize)) {
+        return false;
+    }
+
+    /* Inject harness prompt along with the first user message (and right after compaction) */
+    if (c->needsHarnessPrompt && c->prefs.harnessPrompt[0]) {
+        snprintf(combined, sizeof(combined), "%s\r\r%s", c->prefs.harnessPrompt, prompt);
+        msgToPush = combined;
+        c->needsHarnessPrompt = false;
+    }
+
+    PushHistory(c, "user", msgToPush);
+    c->hasServerUsage = false;
+    c->baseTokens = EstimateContextTokens(c);
+    c->usedTokens = c->baseTokens;
+
+    if (!BuildHTTPRequest(c)) {
+        if (errOut) snprintf(errOut, errOutSize, "Request too large (try Compact Context).");
+        return false;
+    }
+
+    c->isCompacting = false;
+    return OpenPreparedRequest(c, remoteIP, SCIM_UI_CONNECTING, errOut, errOutSize);
+}
+
+static Boolean StartCompactInternal(ScimitarClient *c, Boolean autoTriggered,
+                                    char *errOut, short errOutSize)
+{
+    ip_addr remoteIP;
+
+    if (c->state != SCIM_IDLE) {
+        if (errOut) snprintf(errOut, errOutSize, "Already busy.");
+        return false;
+    }
+    if (c->historyCount < 2) {
+        if (errOut) snprintf(errOut, errOutSize, "Not enough conversation history to compact.");
+        return false;
+    }
+    if (!Scimitar_ParseIPv4(c->prefs.host, &remoteIP)) {
+        if (errOut) snprintf(errOut, errOutSize, "Invalid IPv4 host '%s'.", c->prefs.host);
+        return false;
+    }
+    if (!EnsureIPP(c, errOut, errOutSize)) {
+        return false;
+    }
+    if (!BuildCompactRequest(c)) {
+        if (errOut) snprintf(errOut, errOutSize, "Compaction request too large.");
+        return false;
+    }
+
+    c->isCompacting = true;
+    c->compactAutoTriggered = autoTriggered;
+    c->compactBeforeTokens = c->usedTokens;
+    return OpenPreparedRequest(c, remoteIP, SCIM_UI_COMPACTING, errOut, errOutSize);
+}
+
+Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
+                           char *errOut, short errOutSize)
+{
+    if (c->state != SCIM_IDLE) {
+        if (errOut) snprintf(errOut, errOutSize, "Already busy.");
+        return false;
+    }
+
+    /* Proactive pre-send auto-compact if context already at/above threshold */
+    if (ShouldAutoCompact(c, (uint32_t)strlen(prompt))) {
+        strncpy(c->pendingPrompt, prompt, sizeof(c->pendingPrompt) - 1);
+        c->pendingPrompt[sizeof(c->pendingPrompt) - 1] = '\0';
+        c->hasPendingPrompt = true;
+        if (StartCompactInternal(c, true, errOut, errOutSize)) {
+            return true;
+        }
+        c->hasPendingPrompt = false;
+    }
+
+    return StartChatInternal(c, prompt, errOut, errOutSize);
+}
+
+Boolean Scimitar_StartCompact(ScimitarClient *c, char *errOut, short errOutSize)
+{
+    c->hasPendingPrompt = false;
+    return StartCompactInternal(c, false, errOut, errOutSize);
 }
 
 void Scimitar_Poll(ScimitarClient *c)
@@ -680,7 +1023,7 @@ void Scimitar_Poll(ScimitarClient *c)
         /* Brief settle protects optimistic NAT routers whose connect() is async */
         c->waitUntilTick = TickCount() + 15;
         c->state = SCIM_CONNECT_WAIT;
-        NotifyState(c, SCIM_UI_WORKING, 0);
+        NotifyState(c, c->isCompacting ? SCIM_UI_COMPACTING : SCIM_UI_WORKING, 0);
         break;
 
     case SCIM_SENDING:
@@ -740,10 +1083,20 @@ void Scimitar_Poll(ScimitarClient *c)
 
 void Scimitar_Abort(ScimitarClient *c)
 {
+    Boolean wasCompacting;
     if (c->state == SCIM_IDLE) return;
+    wasCompacting = c->isCompacting;
+    c->isCompacting = false;
+    c->hasPendingPrompt = false;
+    c->compactAutoTriggered = false;
     ResetStreamConn(c, true);
     NotifyState(c, SCIM_UI_READY, c->streamChars);
-    if (c->onDone) {
+    if (wasCompacting) {
+        if (c->onCompacted) {
+            c->onCompacted(c->compactBeforeTokens, c->usedTokens, false,
+                           "Compaction stopped.", false, c->cbCtx);
+        }
+    } else if (c->onDone) {
         c->onDone(false, "Stopped.", c->cbCtx);
     }
 }

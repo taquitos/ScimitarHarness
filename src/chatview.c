@@ -145,10 +145,12 @@ static Boolean ShowPendingBubble(const ChatView *cv)
 {
     if (cv->uiState != SCIM_UI_CONNECTING &&
         cv->uiState != SCIM_UI_WORKING &&
-        cv->uiState != SCIM_UI_THINKING) {
+        cv->uiState != SCIM_UI_THINKING &&
+        cv->uiState != SCIM_UI_COMPACTING) {
         return false;
     }
-    if (cv->activeAssistantIdx >= 0 &&
+    if (cv->uiState != SCIM_UI_COMPACTING &&
+        cv->activeAssistantIdx >= 0 &&
         cv->bubbles[cv->activeAssistantIdx].textLen > 0) {
         return false;
     }
@@ -331,7 +333,49 @@ static void DrawSparkle(short cx, short cy, uint16_t frame)
     }
 }
 
-/* Draw in-chat left-side animated pending bubble (Connecting / Working / Thinking) */
+/* Animated inward-compressing brackets + core dot for Compacting state */
+static void DrawCompactIcon(short cx, short cy, uint16_t frame)
+{
+    static const short kSpread[8] = { 6, 5, 4, 3, 2, 3, 4, 5 };
+    short sp = kSpread[frame & 7];
+    Rect core;
+
+    /* Left inward chevron > */
+    SetForeRGB(96, 74, 186);
+    MoveTo((short)(cx - sp - 3), (short)(cy - 4));
+    LineTo((short)(cx - sp), cy);
+    LineTo((short)(cx - sp - 3), (short)(cy + 4));
+
+    /* Right inward chevron < */
+    MoveTo((short)(cx + sp + 3), (short)(cy - 4));
+    LineTo((short)(cx + sp), cy);
+    LineTo((short)(cx + sp + 3), (short)(cy + 4));
+
+    /* Pulsing center memory block */
+    SetForeRGB(sp <= 3 ? 64 : 124, sp <= 3 ? 148 : 112, sp <= 3 ? 172 : 210);
+    SetRect(&core, (short)(cx - 2), (short)(cy - 2), (short)(cx + 3), (short)(cy + 3));
+    PaintRect(&core);
+}
+
+static void FormatTokShort(uint32_t n, char *out, size_t cap)
+{
+    if (n < 1000u) {
+        snprintf(out, cap, "%lu", (unsigned long)n);
+    } else if (n < 10000u) {
+        uint32_t tenths = (n + 50u) / 100u;
+        if ((tenths % 10u) == 0) {
+            snprintf(out, cap, "%luk", (unsigned long)(tenths / 10u));
+        } else {
+            snprintf(out, cap, "%lu.%luk", (unsigned long)(tenths / 10u),
+                     (unsigned long)(tenths % 10u));
+        }
+    } else {
+        uint32_t k = (n + 500u) / 1000u;
+        snprintf(out, cap, "%luk", (unsigned long)k);
+    }
+}
+
+/* Draw in-chat left-side animated pending bubble (Connecting / Working / Thinking / Compacting) */
 static void DrawPendingBubble(const ChatView *cv, short localTopY)
 {
     Rect bRect;
@@ -351,13 +395,33 @@ static void DrawPendingBubble(const ChatView *cv, short localTopY)
     if (cv->uiState == SCIM_UI_THINKING) {
         DrawString("\pAssistant (thinking)");
         bw = 186;
+    } else if (cv->uiState == SCIM_UI_COMPACTING) {
+        DrawString("\pScimitarHarness (compacting)");
+        bw = 204;
     } else {
         DrawString("\pAssistant");
     }
 
     SetRect(&bRect, bx, localTopY, (short)(bx + bw), (short)(localTopY + bh));
 
-    if (cv->uiState == SCIM_UI_THINKING) {
+    if (cv->uiState == SCIM_UI_COMPACTING) {
+        DrawBubbleBox(&bRect, false, 240, 236, 255, 118, 96, 192);
+        DrawCompactIcon((short)(bRect.left + 20), (short)(bRect.top + bh / 2), cv->animFrame);
+
+        snprintf(label, sizeof(label), "Compacting context%.*s",
+                 (int)((cv->animFrame / 2) % 4), "...");
+        TextFont(kFontGeneva);
+        TextSize(kBubbleFontSize);
+        SetForeRGB(76, 56, 152);
+        MoveTo((short)(bRect.left + 38), (short)(bRect.top + 21));
+        {
+            size_t n = strlen(label);
+            if (n > 60) n = 60;
+            pstr[0] = (unsigned char)n;
+            memcpy(pstr + 1, label, n);
+            DrawString(pstr);
+        }
+    } else if (cv->uiState == SCIM_UI_THINKING) {
         DrawBubbleBox(&bRect, false, 255, 247, 224, 204, 146, 30);
         DrawSparkle((short)(bRect.left + 18), (short)(bRect.top + bh / 2), cv->animFrame);
 
@@ -651,6 +715,11 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
         break;
     }
 
+    case SCIM_UI_COMPACTING: {
+        DrawCompactIcon(12, cy, cv->animFrame);
+        break;
+    }
+
     case SCIM_UI_ERROR: {
         Rect dot;
         SetRect(&dot, 3, (short)(cy - 5), 13, (short)(cy + 5));
@@ -663,7 +732,7 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
     }
     }
 
-    /* Status label */
+    /* Left status label (clipped so it never collides with right context meter) */
     TextFont(kFontGeneva);
     TextSize(kLabelFontSize);
     TextFace(0);
@@ -671,6 +740,8 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
         SetForeRGB(168, 28, 28);
     } else if (cv->uiState == SCIM_UI_THINKING) {
         SetForeRGB(140, 88, 0);
+    } else if (cv->uiState == SCIM_UI_COMPACTING) {
+        SetForeRGB(82, 60, 162);
     } else if (cv->uiState == SCIM_UI_STREAMING) {
         SetForeRGB(22, 94, 134);
     } else {
@@ -678,14 +749,99 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
     }
 
     {
+        short meterStart = (short)(w - 252);
         short textX = (cv->uiState == SCIM_UI_WORKING) ? 44 :
-                      (cv->uiState == SCIM_UI_STREAMING) ? 34 : 22;
+                      (cv->uiState == SCIM_UI_STREAMING) ? 34 : 24;
+        Rect clipR;
         size_t n = strlen(cv->statusText);
         if (n > 158) n = 158;
         pstr[0] = (unsigned char)n;
         memcpy(pstr + 1, cv->statusText, n);
+
+        SetRect(&clipR, 0, 0, (short)(meterStart - 6), h);
+        ClipRect(&clipR);
         MoveTo(textX, (short)(h - 4));
         DrawString(pstr);
+        SetRect(&clipR, 0, 0, w, h);
+        ClipRect(&clipR);
+
+        /* Right-side Context Meter: bar + threshold tick + used/total (free) */
+        if (cv->ctxTotal > 0 && meterStart > 120) {
+            Rect barOuter, barFill;
+            short barX = (short)(meterStart + 6);
+            short barW = 54;
+            short barTop = (short)(cy - 4);
+            short barBot = (short)(cy + 5);
+            uint32_t used = cv->ctxUsed;
+            uint32_t total = cv->ctxTotal;
+            uint32_t freeTok = (total > used) ? (total - used) : 0;
+            uint32_t pct = (used >= total) ? 100u : ((used * 100u) / total);
+            short fillW;
+            char uBuf[16], tBuf[16], fBuf[16], ctxLabel[64];
+            unsigned char cpstr[72];
+
+            /* Divider */
+            SetForeRGB(204, 210, 220);
+            MoveTo(meterStart, 2);
+            LineTo(meterStart, (short)(h - 2));
+
+            /* Bar background */
+            SetRect(&barOuter, barX, barTop, (short)(barX + barW), barBot);
+            SetForeRGB(236, 239, 244);
+            PaintRect(&barOuter);
+
+            /* Filled usage bar */
+            fillW = (short)(((uint32_t)(barW - 2) * (used > total ? total : used)) / total);
+            if (used > 0 && fillW < 2) fillW = 2;
+            if (fillW > 0) {
+                uint8_t thr = cv->ctxCompactPct ? cv->ctxCompactPct : 85;
+                SetRect(&barFill, (short)(barX + 1), (short)(barTop + 1),
+                        (short)(barX + 1 + fillW), (short)(barBot - 1));
+                if (pct >= thr) {
+                    SetForeRGB(204, 58, 56);
+                } else if (pct * 10u >= (uint32_t)thr * 7u) {
+                    SetForeRGB(216, 144, 18);
+                } else {
+                    SetForeRGB(44, 160, 112);
+                }
+                PaintRect(&barFill);
+            }
+
+            /* Bar border */
+            SetForeRGB(142, 150, 166);
+            FrameRect(&barOuter);
+
+            /* Auto-compact threshold tick mark on bar */
+            if (cv->ctxCompactPct >= 10 && cv->ctxCompactPct <= 95) {
+                short tx = (short)(barX + 1 + ((barW - 2) * cv->ctxCompactPct) / 100);
+                SetForeRGB(88, 94, 110);
+                MoveTo(tx, (short)(barTop - 1));
+                LineTo(tx, barBot);
+            }
+
+            /* Text: "Ctx 420/1k (580 free)" */
+            FormatTokShort(used, uBuf, sizeof(uBuf));
+            FormatTokShort(total, tBuf, sizeof(tBuf));
+            FormatTokShort(freeTok, fBuf, sizeof(fBuf));
+            snprintf(ctxLabel, sizeof(ctxLabel), "Ctx %s/%s (%s free)", uBuf, tBuf, fBuf);
+
+            TextFont(kFontGeneva);
+            TextSize(kLabelFontSize);
+            TextFace(0);
+            if (cv->ctxCompactPct > 0 && pct >= cv->ctxCompactPct) {
+                SetForeRGB(172, 36, 36);
+            } else {
+                SetForeRGB(64, 72, 86);
+            }
+            {
+                size_t cn = strlen(ctxLabel);
+                if (cn > 68) cn = 68;
+                cpstr[0] = (unsigned char)cn;
+                memcpy(cpstr + 1, ctxLabel, cn);
+                MoveTo((short)(barX + barW + 6), (short)(h - 4));
+                DrawString(cpstr);
+            }
+        }
     }
 
     ResetColors();
@@ -710,14 +866,16 @@ void ChatView_Init(ChatView *cv, WindowPtr win, const Rect *frameRect,
     SetRect(&gwRect, 0, 0,
             (short)(cv->viewRect.right - cv->viewRect.left),
             (short)(cv->viewRect.bottom - cv->viewRect.top));
-    if (NewGWorld(&cv->offscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
+    if (NewGWorld(&cv->offscreen, 0, &gwRect, NULL, NULL, useTempMem) != noErr &&
+        NewGWorld(&cv->offscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
         cv->offscreen = NULL;
     }
 
     SetRect(&gwRect, 0, 0,
             (short)(cv->statusRect.right - cv->statusRect.left),
             (short)(cv->statusRect.bottom - cv->statusRect.top));
-    if (NewGWorld(&cv->statusOffscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
+    if (NewGWorld(&cv->statusOffscreen, 0, &gwRect, NULL, NULL, useTempMem) != noErr &&
+        NewGWorld(&cv->statusOffscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
         cv->statusOffscreen = NULL;
     }
 }
@@ -833,6 +991,14 @@ void ChatView_SetState(ChatView *cv, ScimitarUIState st, uint32_t metric, const 
         ReflowAll(cv);
         ChatView_ScrollToBottom(cv);
     }
+    ChatView_DrawStatus(cv);
+}
+
+void ChatView_SetContext(ChatView *cv, uint32_t used, uint32_t total, uint8_t compactPct)
+{
+    cv->ctxUsed = used;
+    cv->ctxTotal = total;
+    cv->ctxCompactPct = compactPct;
     ChatView_DrawStatus(cv);
 }
 

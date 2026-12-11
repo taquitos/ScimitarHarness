@@ -10,6 +10,7 @@
 #define PREFS_KEY_MAX       128
 #define PREFS_REASONING_MAX 24
 #define PREFS_SYSTEM_MAX    384
+#define PREFS_HARNESS_MAX   512
 
 typedef struct {
     char     host[PREFS_HOST_MAX];
@@ -19,11 +20,17 @@ typedef struct {
     char     apiKey[PREFS_KEY_MAX];
     char     reasoningEffort[PREFS_REASONING_MAX];
     uint16_t maxTokens;
+    uint32_t contextWindow;
+    uint8_t  autoCompactPct; /* 0 = off, 10..95 = % threshold */
     char     systemPrompt[PREFS_SYSTEM_MAX];
+    char     harnessPrompt[PREFS_HARNESS_MAX];
 } ScimitarPrefs;
 
 void    Prefs_SetDefaults(ScimitarPrefs *p);
 Boolean Prefs_Load(ScimitarPrefs *p);
 Boolean Prefs_Save(const ScimitarPrefs *p);
+
+/* Extract short display name (first part only) from a full model ID */
+void    Prefs_ShortModelName(const char *fullModel, char *out, short outSize);
 
 #endif /* SCIMITAR_PREFS_H */

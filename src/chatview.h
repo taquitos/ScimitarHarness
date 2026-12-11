@@ -58,6 +58,10 @@ typedef struct {
     uint16_t        animFrame;
     uint32_t        lastAnimTick;
 
+    uint32_t        ctxUsed;
+    uint32_t        ctxTotal;
+    uint8_t         ctxCompactPct;
+
     ChatBubble      bubbles[CHAT_MAX_BUBBLES];
 } ChatView;
 
@@ -72,6 +76,7 @@ void    ChatView_AppendAssistant(ChatView *cv, const char *text, short len);
 void    ChatView_EndAssistant(ChatView *cv, Boolean ok, const char *errMsg);
 
 void    ChatView_SetState(ChatView *cv, ScimitarUIState st, uint32_t metric, const char *statusMsg);
+void    ChatView_SetContext(ChatView *cv, uint32_t used, uint32_t total, uint8_t compactPct);
 void    ChatView_TickAnim(ChatView *cv);
 
 void    ChatView_Draw(ChatView *cv);

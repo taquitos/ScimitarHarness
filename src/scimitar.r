@@ -10,11 +10,14 @@ resource 'MENU' (128) {
 resource 'MENU' (129) {
     129, textMenuProc, allEnabled, enabled, "File",
     {
-        "Clear Chat",       noIcon, "K", noMark, plain;
-        "Settings...",      noIcon, ",", noMark, plain;
-        "System Prompt...", noIcon, "P", noMark, plain;
-        "-",                noIcon, noKey, noMark, plain;
-        "Quit",             noIcon, "Q", noMark, plain
+        "Clear Chat",        noIcon, "K", noMark, plain;
+        "Compact Context",   noIcon, "M", noMark, plain;
+        "-",                 noIcon, noKey, noMark, plain;
+        "Settings...",       noIcon, ",", noMark, plain;
+        "System Prompt...",  noIcon, "P", noMark, plain;
+        "Harness Prompt...", noIcon, "H", noMark, plain;
+        "-",                 noIcon, noKey, noMark, plain;
+        "Quit",              noIcon, "Q", noMark, plain
     }
 };
 
@@ -42,7 +45,7 @@ resource 'WIND' (128) {
 
 /* About alert */
 resource 'ALRT' (128) {
-    { 70, 110, 195, 530 },
+    { 70, 110, 200, 530 },
     128,
     { OK, visible, silent; OK, visible, silent; OK, visible, silent; OK, visible, silent },
     noAutoCenter
@@ -50,22 +53,22 @@ resource 'ALRT' (128) {
 
 resource 'DITL' (128) {
     {
-        { 90, 326, 110, 404 },
+        { 94, 326, 114, 404 },
         Button { enabled, "OK" };
 
-        { 12, 16, 82, 404 },
+        { 12, 16, 86, 404 },
         StaticText { disabled,
-            "ScimitarHarness 1.0\r"
-            "Classic 68k MacTCP OpenAI-compatible streaming AI harness.\r"
-            "Return to send, Cmd-. to stop, Cmd-, for Settings.\r"
-            "Prefs saved in System Folder:Preferences:ScimitarHarness Prefs"
+            "ScimitarHarness 1.1\r"
+            "Classic 68k MacTCP OpenAI-compatible AI harness.\r"
+            "Return: send | Cmd-.: stop | Cmd-M: compact | Cmd-,: Settings\r"
+            "Prefs: System Folder:Preferences:ScimitarHarness Prefs"
         }
     }
 };
 
-/* Settings dialog: Host IP, Port, Path, Model, API Key, Reasoning Effort */
+/* Settings dialog: Host IP, Port, Path, Model, API Key, Reasoning, Max Tokens, Context Window, Auto-compact % */
 resource 'DLOG' (129) {
-    { 48, 100, 304, 540 },
+    { 34, 100, 322, 540 },
     dBoxProc, visible, noGoAway, 0, 129, "Settings",
     noAutoCenter
 };
@@ -73,11 +76,11 @@ resource 'DLOG' (129) {
 resource 'DITL' (129) {
     {
         /* 1: Save */
-        { 222, 344, 242, 424 },
+        { 252, 344, 272, 424 },
         Button { enabled, "Save" };
 
         /* 2: Cancel */
-        { 222, 250, 242, 330 },
+        { 252, 250, 272, 330 },
         Button { enabled, "Cancel" };
 
         /* 3-4: Host IP */
@@ -113,18 +116,30 @@ resource 'DITL' (129) {
         /* 13-14: Optional Reasoning Effort */
         { 166, 16, 182, 118 },
         StaticText { disabled, "Reasoning:" };
-        { 164, 124, 182, 250 },
+        { 164, 124, 182, 244 },
         EditText { enabled, "" };
 
         /* 15-16: Max Tokens */
-        { 166, 260, 182, 342 },
+        { 166, 254, 182, 342 },
         StaticText { disabled, "Max tokens:" };
         { 164, 348, 182, 424 },
         EditText { enabled, "512" };
 
-        /* 17: Hint */
-        { 194, 16, 212, 424 },
-        StaticText { disabled, "Leave API Key & Reasoning blank when using scimitar_relay.py." }
+        /* 17-18: Context Window */
+        { 196, 16, 212, 118 },
+        StaticText { disabled, "Context win:" };
+        { 194, 124, 212, 244 },
+        EditText { enabled, "32768" };
+
+        /* 19-20: Auto-compact threshold % */
+        { 196, 254, 212, 342 },
+        StaticText { disabled, "Compact %:" };
+        { 194, 348, 212, 424 },
+        EditText { enabled, "75" };
+
+        /* 21: Hint */
+        { 224, 16, 242, 424 },
+        StaticText { disabled, "Compact %: 0=off, 10-95=auto-compact threshold." }
     }
 };
 
@@ -155,6 +170,33 @@ resource 'DITL' (130) {
     }
 };
 
+/* Harness Prompt dialog */
+resource 'DLOG' (131) {
+    { 64, 90, 256, 550 },
+    dBoxProc, visible, noGoAway, 0, 131, "Harness Prompt",
+    noAutoCenter
+};
+
+resource 'DITL' (131) {
+    {
+        /* 1: Save */
+        { 158, 364, 178, 444 },
+        Button { enabled, "Save" };
+
+        /* 2: Cancel */
+        { 158, 270, 178, 350 },
+        Button { enabled, "Cancel" };
+
+        /* 3: Label */
+        { 14, 16, 30, 444 },
+        StaticText { disabled, "Harness prompt (sent with 1st message & after compaction):" };
+
+        /* 4: EditText */
+        { 36, 16, 144, 444 },
+        EditText { enabled, "" }
+    }
+};
+
 resource 'SIZE' (-1) {
     dontSaveScreen,
     ignoreSuspendResumeEvents,
@@ -172,6 +214,6 @@ resource 'SIZE' (-1) {
     reserved,
     reserved,
     reserved,
-    1536 * 1024,
-    1024 * 1024
+    2048 * 1024,
+    1536 * 1024
 };

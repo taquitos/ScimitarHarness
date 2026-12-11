@@ -21,6 +21,40 @@ static const unsigned char kPrefsFileName[] = "\pScimitarHarness Prefs";
 #define fsWrPerm 2
 #endif
 
+void Prefs_ShortModelName(const char *fullModel, char *out, short outSize)
+{
+    const char *start;
+    const char *slash;
+    short n = 0;
+
+    if (!out || outSize <= 1) return;
+    if (!fullModel || !fullModel[0]) {
+        strncpy(out, "Model", (size_t)(outSize - 1));
+        out[outSize - 1] = '\0';
+        return;
+    }
+
+    /* Strip leading provider/org prefix if present (e.g. "org/model-v1") */
+    slash = strrchr(fullModel, '/');
+    start = (slash && slash[1]) ? (slash + 1) : fullModel;
+
+    /* Keep only the first token before '-', '_', ':', or whitespace */
+    while (start[n] && n < outSize - 1) {
+        char ch = start[n];
+        if (ch == '-' || ch == '_' || ch == ':' || ch == ' ' || ch == '\t') {
+            break;
+        }
+        out[n] = ch;
+        n++;
+    }
+    if (n == 0) {
+        strncpy(out, "Model", (size_t)(outSize - 1));
+        out[outSize - 1] = '\0';
+    } else {
+        out[n] = '\0';
+    }
+}
+
 void Prefs_SetDefaults(ScimitarPrefs *p)
 {
     memset(p, 0, sizeof(*p));
@@ -31,10 +65,17 @@ void Prefs_SetDefaults(ScimitarPrefs *p)
     p->apiKey[0] = '\0';
     p->reasoningEffort[0] = '\0';
     p->maxTokens = 512;
+    p->contextWindow = 32768;
+    p->autoCompactPct = 75;
     strncpy(p->systemPrompt,
             "You are a helpful assistant running inside a classic Macintosh app. "
             "Reply in concise plain text without markdown formatting.",
             sizeof(p->systemPrompt) - 1);
+    strncpy(p->harnessPrompt,
+            "Session context: You are assisting a user through ScimitarHarness on a "
+            "classic 68k Macintosh. Keep answers clear, direct, and plain text (no "
+            "markdown tables or code fences). Track key facts across turns.",
+            sizeof(p->harnessPrompt) - 1);
 }
 
 static Boolean LocatePrefsFolder(int16_t *vRefNum, int32_t *dirID)
@@ -45,6 +86,42 @@ static Boolean LocatePrefsFolder(int16_t *vRefNum, int32_t *dirID)
     *vRefNum = 0;
     *dirID = 0;
     return true;
+}
+
+static void DecodeEscapedValue(const char *src, char *dst, size_t dstCap)
+{
+    size_t out = 0;
+    while (*src && out + 1 < dstCap) {
+        if (*src == '\\' && src[1] == 'n') {
+            dst[out++] = '\r';
+            src += 2;
+        } else if (*src == '\\' && src[1] == '\\') {
+            dst[out++] = '\\';
+            src += 2;
+        } else {
+            dst[out++] = *src++;
+        }
+    }
+    dst[out] = '\0';
+}
+
+static void EncodeEscapedValue(const char *src, char *dst, size_t dstCap)
+{
+    size_t out = 0;
+    while (*src && out + 2 < dstCap) {
+        if (*src == '\r' || *src == '\n') {
+            dst[out++] = '\\';
+            dst[out++] = 'n';
+            src++;
+        } else if (*src == '\\') {
+            dst[out++] = '\\';
+            dst[out++] = '\\';
+            src++;
+        } else {
+            dst[out++] = *src++;
+        }
+    }
+    dst[out] = '\0';
 }
 
 static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
@@ -70,9 +147,16 @@ static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
     } else if (strcmp(key, "max_tokens") == 0) {
         long v = strtol(val, NULL, 10);
         if (v >= 16 && v <= 8192) p->maxTokens = (uint16_t)v;
+    } else if (strcmp(key, "context_window") == 0) {
+        long v = strtol(val, NULL, 10);
+        if (v >= 256 && v <= 2000000) p->contextWindow = (uint32_t)v;
+    } else if (strcmp(key, "compact_pct") == 0) {
+        long v = strtol(val, NULL, 10);
+        if (v == 0 || (v >= 10 && v <= 95)) p->autoCompactPct = (uint8_t)v;
     } else if (strcmp(key, "system_prompt") == 0) {
-        strncpy(p->systemPrompt, val, sizeof(p->systemPrompt) - 1);
-        p->systemPrompt[sizeof(p->systemPrompt) - 1] = '\0';
+        DecodeEscapedValue(val, p->systemPrompt, sizeof(p->systemPrompt));
+    } else if (strcmp(key, "harness_prompt") == 0) {
+        DecodeEscapedValue(val, p->harnessPrompt, sizeof(p->harnessPrompt));
     }
 }
 
@@ -82,7 +166,7 @@ Boolean Prefs_Load(ScimitarPrefs *p)
     int32_t dirID = 0;
     short refNum = 0;
     long eof = 0;
-    char buf[2048];
+    static char buf[4096];
     char *cur;
     OSErr err;
 
@@ -127,7 +211,9 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
     int16_t vRef = 0;
     int32_t dirID = 0;
     short refNum = 0;
-    char buf[2048];
+    static char buf[4096];
+    static char sysEsc[PREFS_SYSTEM_MAX * 2];
+    static char harnEsc[PREFS_HARNESS_MAX * 2];
     long len;
     OSErr err;
 
@@ -136,6 +222,9 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
     HCreate(vRef, dirID, kPrefsFileName, 'ttxt', 'TEXT');
     err = HOpen(vRef, dirID, kPrefsFileName, fsWrPerm, &refNum);
     if (err != noErr) return false;
+
+    EncodeEscapedValue(p->systemPrompt, sysEsc, sizeof(sysEsc));
+    EncodeEscapedValue(p->harnessPrompt, harnEsc, sizeof(harnEsc));
 
     len = snprintf(
         buf, sizeof(buf),
@@ -147,7 +236,10 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         "api_key=%s\r"
         "reasoning_effort=%s\r"
         "max_tokens=%u\r"
-        "system_prompt=%s\r",
+        "context_window=%lu\r"
+        "compact_pct=%u\r"
+        "system_prompt=%s\r"
+        "harness_prompt=%s\r",
         p->host,
         (unsigned)p->port,
         p->path,
@@ -155,7 +247,10 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         p->apiKey,
         p->reasoningEffort,
         (unsigned)p->maxTokens,
-        p->systemPrompt);
+        (unsigned long)p->contextWindow,
+        (unsigned)p->autoCompactPct,
+        sysEsc,
+        harnEsc);
 
     if (len < 0) len = 0;
     if (len >= (long)sizeof(buf)) len = (long)sizeof(buf) - 1;
