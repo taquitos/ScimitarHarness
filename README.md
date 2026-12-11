@@ -19,12 +19,12 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
   - **Error**: crisp red `!` badge + soft-red error bubble.
 - **Short model badge & live context meter**: hides long model/quantization suffixes in the main UI (showing only the leading model family token, e.g., `GLM` or `Qwen3`) and renders a color-coded status-bar context gauge with an auto-compact threshold tick plus live `Ctx used/total (free)` counts (using exact SSE `usage` when reported, with automatic local token estimation fallback).
 - **Harness prompt & automatic context compaction**:
-  - Configurable **Harness Prompt** (**File → Harness Prompt...** / `⌘H`) injected automatically along with the first user message of a session and re-injected right after every compaction.
+  - Configurable **Harness Prompt** (in **File → Settings...** / `⌘,`) injected automatically along with the first user message of a session and re-injected right after every compaction.
   - **Auto-compaction** triggers automatically when context usage reaches a configurable percentage of the context window (`compact_pct`, `10–95%`, or `0` to disable), summarizing prior turns into a compact memory block and resetting the context meter; also triggerable manually via **File → Compact Context** (`⌘M`).
 - **Native 68k async MacTCP client** (`PBControlAsync` on `.IPP`): reuses a single MacTCP stream cleanly across turns (`TCPClose` + `TCPAbort` between turns, `TCPRelease` on quit); UI stays responsive while connecting and streaming; press `⌘.` or click **Stop** to cancel mid-stream.
 - **Real-time SSE token streaming**: parses `data: {...}` `choices[0].delta.content` and `delta.reasoning_content` / `delta.reasoning` chunks incrementally, decoding JSON escapes and common UTF-8 punctuation cleanly into classic Mac text (`\r` line breaks, MacRoman/ASCII).
 - **Multi-turn conversation history**: keeps recent turns in memory; `Edit → Copy` (`⌘C`) copies selected input or the latest assistant reply, and `File → Clear Chat` (`⌘K`) resets the thread.
-- **Fully configurable & persistent preferences**: saved as plain text in `System Folder:Preferences:ScimitarHarness Prefs` and editable either inside Mac OS (`File → Settings...` / `⌘,` and `File → System Prompt...` / `⌘P`) or directly in SimpleText:
+- **Unified configuration & persistent preferences**: all configurable options live together in **File → Settings...** (`⌘,`) and save as plain text in `System Folder:Preferences:ScimitarHarness Prefs` (also editable directly in SimpleText):
   - Host IPv4 address & TCP port
   - Endpoint path (default `/v1/chat/completions`)
   - Model ID
@@ -100,9 +100,8 @@ humount
 
 1. Ensure the Mac's **TCP/IP** control panel is active (`Connect via: Ethernet`, DHCP or static IP).
 2. Launch **ScimitarHarness**.
-3. Open **File → Settings...** (`⌘,`) and enter your LAN host IP (or relay IP), port, endpoint path, model name, and optional API key / reasoning effort, then click **Save**.
-4. Optionally customize the system prompt in **File → System Prompt...** (`⌘P`).
-5. Type a message in the bottom box and press **Return** to stream a response.
+3. Open **File → Settings...** (`⌘,`) and configure your LAN host IP (or relay IP), port, endpoint path, model name, optional API key / reasoning effort, max tokens, context window, auto-compact %, system prompt, and harness prompt, then click **Save**.
+4. Type a message in the bottom box and press **Return** to stream a response (or press `⌘M` / **File → Compact Context** to compact manually).
 
 Preferences are stored in plain text at `System Folder:Preferences:ScimitarHarness Prefs`:
 

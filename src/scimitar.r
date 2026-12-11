@@ -10,14 +10,12 @@ resource 'MENU' (128) {
 resource 'MENU' (129) {
     129, textMenuProc, allEnabled, enabled, "File",
     {
-        "Clear Chat",        noIcon, "K", noMark, plain;
-        "Compact Context",   noIcon, "M", noMark, plain;
-        "-",                 noIcon, noKey, noMark, plain;
-        "Settings...",       noIcon, ",", noMark, plain;
-        "System Prompt...",  noIcon, "P", noMark, plain;
-        "Harness Prompt...", noIcon, "H", noMark, plain;
-        "-",                 noIcon, noKey, noMark, plain;
-        "Quit",              noIcon, "Q", noMark, plain
+        "Clear Chat",      noIcon, "K", noMark, plain;
+        "Compact Context", noIcon, "M", noMark, plain;
+        "-",               noIcon, noKey, noMark, plain;
+        "Settings...",     noIcon, ",", noMark, plain;
+        "-",               noIcon, noKey, noMark, plain;
+        "Quit",            noIcon, "Q", noMark, plain
     }
 };
 
@@ -66,9 +64,9 @@ resource 'DITL' (128) {
     }
 };
 
-/* Settings dialog: Host IP, Port, Path, Model, API Key, Reasoning, Max Tokens, Context Window, Auto-compact % */
+/* Unified Settings dialog: all configurable options in one place (560x324) */
 resource 'DLOG' (129) {
-    { 34, 100, 322, 540 },
+    { 26, 40, 350, 600 },
     dBoxProc, visible, noGoAway, 0, 129, "Settings",
     noAutoCenter
 };
@@ -76,124 +74,82 @@ resource 'DLOG' (129) {
 resource 'DITL' (129) {
     {
         /* 1: Save */
-        { 252, 344, 272, 424 },
+        { 290, 468, 310, 546 },
         Button { enabled, "Save" };
 
         /* 2: Cancel */
-        { 252, 250, 272, 330 },
+        { 290, 378, 310, 456 },
         Button { enabled, "Cancel" };
 
         /* 3-4: Host IP */
-        { 16, 16, 32, 118 },
+        { 14, 12, 30, 72 },
         StaticText { disabled, "Host IP:" };
-        { 14, 124, 32, 424 },
+        { 12, 76, 30, 210 },
         EditText { enabled, "192.168.1.100" };
 
         /* 5-6: Port */
-        { 46, 16, 62, 118 },
+        { 14, 220, 30, 256 },
         StaticText { disabled, "Port:" };
-        { 44, 124, 62, 224 },
+        { 12, 260, 30, 314 },
         EditText { enabled, "18006" };
 
         /* 7-8: Endpoint Path */
-        { 76, 16, 92, 118 },
+        { 14, 322, 30, 360 },
         StaticText { disabled, "Path:" };
-        { 74, 124, 92, 424 },
+        { 12, 364, 30, 546 },
         EditText { enabled, "/v1/chat/completions" };
 
         /* 9-10: Model */
-        { 106, 16, 122, 118 },
+        { 42, 12, 58, 72 },
         StaticText { disabled, "Model:" };
-        { 104, 124, 122, 424 },
+        { 40, 76, 58, 298 },
         EditText { enabled, "local-model" };
 
         /* 11-12: Optional API Key */
-        { 136, 16, 152, 118 },
-        StaticText { disabled, "API Key (opt):" };
-        { 134, 124, 152, 424 },
+        { 42, 306, 58, 368 },
+        StaticText { disabled, "API Key:" };
+        { 40, 372, 58, 546 },
         EditText { enabled, "" };
 
         /* 13-14: Optional Reasoning Effort */
-        { 166, 16, 182, 118 },
+        { 70, 12, 86, 88 },
         StaticText { disabled, "Reasoning:" };
-        { 164, 124, 182, 244 },
+        { 68, 92, 86, 152 },
         EditText { enabled, "" };
 
         /* 15-16: Max Tokens */
-        { 166, 254, 182, 342 },
-        StaticText { disabled, "Max tokens:" };
-        { 164, 348, 182, 424 },
+        { 70, 162, 86, 224 },
+        StaticText { disabled, "Max tok:" };
+        { 68, 228, 86, 276 },
         EditText { enabled, "512" };
 
         /* 17-18: Context Window */
-        { 196, 16, 212, 118 },
-        StaticText { disabled, "Context win:" };
-        { 194, 124, 212, 244 },
+        { 70, 286, 86, 344 },
+        StaticText { disabled, "Ctx win:" };
+        { 68, 348, 86, 412 },
         EditText { enabled, "32768" };
 
         /* 19-20: Auto-compact threshold % */
-        { 196, 254, 212, 342 },
+        { 70, 420, 86, 502 },
         StaticText { disabled, "Compact %:" };
-        { 194, 348, 212, 424 },
+        { 68, 506, 86, 546 },
         EditText { enabled, "75" };
 
-        /* 21: Hint */
-        { 224, 16, 242, 424 },
-        StaticText { disabled, "Compact %: 0=off, 10-95=auto-compact threshold." }
-    }
-};
+        /* 21-22: System Prompt */
+        { 94, 12, 110, 546 },
+        StaticText { disabled, "System Prompt (leave blank to omit):" };
+        { 113, 12, 171, 546 },
+        EditText { enabled, "" };
 
-/* System Prompt dialog */
-resource 'DLOG' (130) {
-    { 70, 100, 250, 540 },
-    dBoxProc, visible, noGoAway, 0, 130, "System Prompt",
-    noAutoCenter
-};
+        /* 23-24: Harness Prompt */
+        { 179, 12, 195, 546 },
+        StaticText { disabled, "Harness Prompt (1st msg & after compaction):" };
+        { 198, 12, 276, 546 },
+        EditText { enabled, "" };
 
-resource 'DITL' (130) {
-    {
-        /* 1: Save */
-        { 146, 344, 166, 424 },
-        Button { enabled, "Save" };
-
-        /* 2: Cancel */
-        { 146, 250, 166, 330 },
-        Button { enabled, "Cancel" };
-
-        /* 3: Label */
-        { 14, 16, 30, 424 },
-        StaticText { disabled, "System prompt (leave blank to omit):" };
-
-        /* 4: EditText */
-        { 36, 16, 132, 424 },
-        EditText { enabled, "" }
-    }
-};
-
-/* Harness Prompt dialog */
-resource 'DLOG' (131) {
-    { 64, 90, 256, 550 },
-    dBoxProc, visible, noGoAway, 0, 131, "Harness Prompt",
-    noAutoCenter
-};
-
-resource 'DITL' (131) {
-    {
-        /* 1: Save */
-        { 158, 364, 178, 444 },
-        Button { enabled, "Save" };
-
-        /* 2: Cancel */
-        { 158, 270, 178, 350 },
-        Button { enabled, "Cancel" };
-
-        /* 3: Label */
-        { 14, 16, 30, 444 },
-        StaticText { disabled, "Harness prompt (sent with 1st message & after compaction):" };
-
-        /* 4: EditText */
-        { 36, 16, 144, 444 },
-        EditText { enabled, "" }
+        /* 25: Hint */
+        { 292, 12, 308, 364 },
+        StaticText { disabled, "Compact %: 0=off, 10-95=auto." }
     }
 };
 

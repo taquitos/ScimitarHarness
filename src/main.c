@@ -28,8 +28,6 @@
 #define rWindow         128
 #define rAboutAlert     128
 #define rSettingsDialog 129
-#define rSystemDialog   130
-#define rHarnessDialog  131
 
 /* Menu IDs & items */
 #define mApple          128
@@ -39,9 +37,7 @@
 #define iClear          1
 #define iCompact        2
 #define iSettings       4
-#define iSystemPrompt   5
-#define iHarnessPrompt  6
-#define iQuit           8
+#define iQuit           6
 
 #define mEdit           130
 #define iCut            1
@@ -49,7 +45,7 @@
 #define iPaste          3
 #define iSelectAll      5
 
-/* Settings dialog item numbers */
+/* Unified Settings dialog item numbers */
 #define kDlgOK          1
 #define kDlgCancel      2
 #define kDlgHost        4
@@ -61,9 +57,8 @@
 #define kDlgMaxTokens   16
 #define kDlgCtxWindow   18
 #define kDlgCompactPct  20
-
-/* System / Harness Prompt dialog item numbers */
-#define kSysPromptEdit  4
+#define kDlgSystem      22
+#define kDlgHarness     24
 
 /* Classic Mac font & control IDs */
 #define kFontSystem     0
@@ -391,7 +386,7 @@ static void DoSettingsDialog(void)
 {
     DialogPtr dlg;
     short itemHit = 0;
-    char tmp[160];
+    char tmp[PREFS_HARNESS_MAX];
 
     if (gClient.state != SCIM_IDLE) {
         SysBeep(10);
@@ -414,6 +409,8 @@ static void DoSettingsDialog(void)
     SetDlgText(dlg, kDlgCtxWindow, tmp);
     snprintf(tmp, sizeof(tmp), "%u", (unsigned)gClient.prefs.autoCompactPct);
     SetDlgText(dlg, kDlgCompactPct, tmp);
+    SetDlgText(dlg, kDlgSystem, gClient.prefs.systemPrompt);
+    SetDlgText(dlg, kDlgHarness, gClient.prefs.harnessPrompt);
 
     SelectDialogItemText(dlg, kDlgHost, 0, 32767);
 
@@ -425,119 +422,61 @@ static void DoSettingsDialog(void)
         ip_addr testIP;
         long val;
 
-        GetDlgText(dlg, kDlgHost, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgHost, tmp, (short)sizeof(tmp));
         if (Scimitar_ParseIPv4(tmp, &testIP)) {
             strncpy(gClient.prefs.host, tmp, sizeof(gClient.prefs.host) - 1);
             gClient.prefs.host[sizeof(gClient.prefs.host) - 1] = '\0';
         }
 
-        GetDlgText(dlg, kDlgPort, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgPort, tmp, (short)sizeof(tmp));
         val = strtol(tmp, NULL, 10);
         if (val > 0 && val <= 65535) gClient.prefs.port = (uint16_t)val;
 
-        GetDlgText(dlg, kDlgPath, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgPath, tmp, (short)sizeof(tmp));
         if (tmp[0] == '/') {
             strncpy(gClient.prefs.path, tmp, sizeof(gClient.prefs.path) - 1);
             gClient.prefs.path[sizeof(gClient.prefs.path) - 1] = '\0';
         }
 
-        GetDlgText(dlg, kDlgModel, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgModel, tmp, (short)sizeof(tmp));
         if (tmp[0]) {
             strncpy(gClient.prefs.model, tmp, sizeof(gClient.prefs.model) - 1);
             gClient.prefs.model[sizeof(gClient.prefs.model) - 1] = '\0';
         }
 
-        GetDlgText(dlg, kDlgApiKey, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgApiKey, tmp, (short)sizeof(tmp));
         strncpy(gClient.prefs.apiKey, tmp, sizeof(gClient.prefs.apiKey) - 1);
         gClient.prefs.apiKey[sizeof(gClient.prefs.apiKey) - 1] = '\0';
 
-        GetDlgText(dlg, kDlgReasoning, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgReasoning, tmp, (short)sizeof(tmp));
         strncpy(gClient.prefs.reasoningEffort, tmp, sizeof(gClient.prefs.reasoningEffort) - 1);
         gClient.prefs.reasoningEffort[sizeof(gClient.prefs.reasoningEffort) - 1] = '\0';
 
-        GetDlgText(dlg, kDlgMaxTokens, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgMaxTokens, tmp, (short)sizeof(tmp));
         val = strtol(tmp, NULL, 10);
         if (val >= 16 && val <= 8192) gClient.prefs.maxTokens = (uint16_t)val;
 
-        GetDlgText(dlg, kDlgCtxWindow, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgCtxWindow, tmp, (short)sizeof(tmp));
         val = strtol(tmp, NULL, 10);
         if (val >= 256 && val <= 2000000) gClient.prefs.contextWindow = (uint32_t)val;
 
-        GetDlgText(dlg, kDlgCompactPct, tmp, sizeof(tmp));
+        GetDlgText(dlg, kDlgCompactPct, tmp, (short)sizeof(tmp));
         val = strtol(tmp, NULL, 10);
         if (val == 0 || (val >= 10 && val <= 95)) gClient.prefs.autoCompactPct = (uint8_t)val;
+
+        GetDlgText(dlg, kDlgSystem, tmp, (short)sizeof(tmp));
+        strncpy(gClient.prefs.systemPrompt, tmp, sizeof(gClient.prefs.systemPrompt) - 1);
+        gClient.prefs.systemPrompt[sizeof(gClient.prefs.systemPrompt) - 1] = '\0';
+
+        GetDlgText(dlg, kDlgHarness, tmp, (short)sizeof(tmp));
+        strncpy(gClient.prefs.harnessPrompt, tmp, sizeof(gClient.prefs.harnessPrompt) - 1);
+        gClient.prefs.harnessPrompt[sizeof(gClient.prefs.harnessPrompt) - 1] = '\0';
 
         Prefs_Save(&gClient.prefs);
         Scimitar_RefreshContextEstimate(&gClient);
         SyncContextMeter();
         FormatReadyStatus(tmp, sizeof(tmp));
         ChatView_SetState(&gChatView, SCIM_UI_READY, 0, tmp);
-    }
-
-    DisposeDialog(dlg);
-}
-
-static void DoSystemPromptDialog(void)
-{
-    DialogPtr dlg;
-    short itemHit = 0;
-    char tmp[PREFS_SYSTEM_MAX];
-
-    if (gClient.state != SCIM_IDLE) {
-        SysBeep(10);
-        return;
-    }
-
-    dlg = GetNewDialog(rSystemDialog, NULL, (WindowPtr)-1);
-    if (!dlg) return;
-
-    SetDlgText(dlg, kSysPromptEdit, gClient.prefs.systemPrompt);
-    SelectDialogItemText(dlg, kSysPromptEdit, 0, 32767);
-
-    do {
-        ModalDialog(NULL, &itemHit);
-    } while (itemHit != kDlgOK && itemHit != kDlgCancel);
-
-    if (itemHit == kDlgOK) {
-        GetDlgText(dlg, kSysPromptEdit, tmp, sizeof(tmp));
-        strncpy(gClient.prefs.systemPrompt, tmp, sizeof(gClient.prefs.systemPrompt) - 1);
-        gClient.prefs.systemPrompt[sizeof(gClient.prefs.systemPrompt) - 1] = '\0';
-        Prefs_Save(&gClient.prefs);
-        Scimitar_RefreshContextEstimate(&gClient);
-        SyncContextMeter();
-    }
-
-    DisposeDialog(dlg);
-}
-
-static void DoHarnessPromptDialog(void)
-{
-    DialogPtr dlg;
-    short itemHit = 0;
-    char tmp[PREFS_HARNESS_MAX];
-
-    if (gClient.state != SCIM_IDLE) {
-        SysBeep(10);
-        return;
-    }
-
-    dlg = GetNewDialog(rHarnessDialog, NULL, (WindowPtr)-1);
-    if (!dlg) return;
-
-    SetDlgText(dlg, kSysPromptEdit, gClient.prefs.harnessPrompt);
-    SelectDialogItemText(dlg, kSysPromptEdit, 0, 32767);
-
-    do {
-        ModalDialog(NULL, &itemHit);
-    } while (itemHit != kDlgOK && itemHit != kDlgCancel);
-
-    if (itemHit == kDlgOK) {
-        GetDlgText(dlg, kSysPromptEdit, tmp, sizeof(tmp));
-        strncpy(gClient.prefs.harnessPrompt, tmp, sizeof(gClient.prefs.harnessPrompt) - 1);
-        gClient.prefs.harnessPrompt[sizeof(gClient.prefs.harnessPrompt) - 1] = '\0';
-        Prefs_Save(&gClient.prefs);
-        Scimitar_RefreshContextEstimate(&gClient);
-        SyncContextMeter();
     }
 
     DisposeDialog(dlg);
@@ -578,12 +517,10 @@ static void DoMenuCommand(long menuResult)
 
     case mFile:
         switch (item) {
-        case iClear:         ClearChat();             break;
-        case iCompact:       CompactChatNow();        break;
-        case iSettings:      DoSettingsDialog();      break;
-        case iSystemPrompt:  DoSystemPromptDialog();  break;
-        case iHarnessPrompt: DoHarnessPromptDialog(); break;
-        case iQuit:          gDone = true;            break;
+        case iClear:    ClearChat();        break;
+        case iCompact:  CompactChatNow();   break;
+        case iSettings: DoSettingsDialog(); break;
+        case iQuit:     gDone = true;       break;
         }
         break;
 
