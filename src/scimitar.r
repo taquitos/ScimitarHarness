@@ -10,7 +10,9 @@ resource 'MENU' (128) {
 resource 'MENU' (129) {
     129, textMenuProc, allEnabled, enabled, "File",
     {
+        "New Chat",        noIcon, "N", noMark, plain;
         "Clear Chat",      noIcon, "K", noMark, plain;
+        "Delete Chat",     noIcon, "D", noMark, plain;
         "Compact Context", noIcon, "M", noMark, plain;
         "-",               noIcon, noKey, noMark, plain;
         "Settings...",     noIcon, ",", noMark, plain;

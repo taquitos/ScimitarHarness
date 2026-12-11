@@ -21,12 +21,19 @@ typedef enum {
 } ScimitarState;
 
 typedef enum {
+    SCIM_OP_CHAT = 0,
+    SCIM_OP_COMPACT,
+    SCIM_OP_TITLE
+} ScimitarOp;
+
+typedef enum {
     SCIM_UI_READY = 0,
     SCIM_UI_CONNECTING,
     SCIM_UI_WORKING,
     SCIM_UI_THINKING,
     SCIM_UI_STREAMING,
     SCIM_UI_COMPACTING,
+    SCIM_UI_NAMING,
     SCIM_UI_ERROR
 } ScimitarUIState;
 
@@ -36,6 +43,7 @@ typedef void (*ScimitarDoneCallback)(Boolean ok, const char *errMsg, void *ctx);
 typedef void (*ScimitarCompactCallback)(uint32_t beforeTokens, uint32_t afterTokens,
                                         Boolean ok, const char *errMsg,
                                         Boolean autoTriggered, void *ctx);
+typedef void (*ScimitarTitleCallback)(const char *title, void *ctx);
 
 #define SCIM_MAX_HISTORY     12
 #define SCIM_MAX_MSG_LEN     1280
@@ -49,11 +57,23 @@ typedef struct {
     char text[SCIM_MAX_MSG_LEN];
 } ScimitarMessage;
 
+/* Per-chat exportable/importable conversation & token state */
+typedef struct {
+    ScimitarMessage history[SCIM_MAX_HISTORY];
+    short           historyCount;
+    Boolean         needsHarnessPrompt;
+    uint32_t        usedTokens;
+    uint32_t        lastServerTotalTokens;
+    Boolean         hasServerUsage;
+    uint16_t        compactionCount;
+} ScimitarHistoryState;
+
 typedef struct {
     short         ippRefNum;
     Boolean       ippOpened;
 
     ScimitarState state;
+    ScimitarOp    activeOp;
     StreamPtr     stream;
     Ptr           streamBuf;
     TCPiopb       pb;
@@ -83,18 +103,18 @@ typedef struct {
     short         utf8Len;
     short         utf8Need;
 
-    /* Rolling conversation history */
+    /* Rolling conversation history for the active chat */
     ScimitarMessage history[SCIM_MAX_HISTORY];
     short           historyCount;
     char            curReply[SCIM_MAX_MSG_LEN];
     short           curReplyLen;
 
-    /* Harness prompt injection + context/compaction tracking */
+    /* Harness prompt injection + context/compaction/naming tracking */
     Boolean         needsHarnessPrompt;
-    Boolean         isCompacting;
     Boolean         compactAutoTriggered;
     Boolean         hasPendingPrompt;
     char            pendingPrompt[SCIM_MAX_MSG_LEN];
+    char            titlePrompt[384];
     uint32_t        usedTokens;
     uint32_t        baseTokens;
     uint32_t        lastServerTotalTokens;
@@ -106,6 +126,7 @@ typedef struct {
     ScimitarTokenCallback   onToken;
     ScimitarDoneCallback    onDone;
     ScimitarCompactCallback onCompacted;
+    ScimitarTitleCallback   onTitle;
     void                   *cbCtx;
 } ScimitarClient;
 
@@ -114,11 +135,17 @@ void    Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
                       ScimitarStateCallback onState,
                       ScimitarTokenCallback onToken,
                       ScimitarDoneCallback onDone,
-                      ScimitarCompactCallback onCompacted, void *ctx);
+                      ScimitarCompactCallback onCompacted,
+                      ScimitarTitleCallback onTitle, void *ctx);
 void    Scimitar_ClearHistory(ScimitarClient *c);
+void    Scimitar_ExportHistory(const ScimitarClient *c, ScimitarHistoryState *out);
+void    Scimitar_ImportHistory(ScimitarClient *c, const ScimitarHistoryState *in);
 Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
                            char *errOut, short errOutSize);
 Boolean Scimitar_StartCompact(ScimitarClient *c, char *errOut, short errOutSize);
+Boolean Scimitar_StartTitle(ScimitarClient *c, const char *firstPrompt,
+                            char *errOut, short errOutSize);
+void    Scimitar_MakeFallbackTitle(const char *prompt, char *out, short outSize);
 void    Scimitar_GetContextStats(const ScimitarClient *c,
                                  uint32_t *usedOut, uint32_t *totalOut,
                                  uint32_t *freeOut, uint16_t *pctOut);

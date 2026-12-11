@@ -14,12 +14,14 @@
 #define kLineAscent     10
 #define kPadX           10
 #define kPadY           6
-#define kMarginX        12
+#define kMarginX        10
 #define kBubbleGap      10
 #define kLabelHeight    13
-#define kMaxTextWidth   352
+#define kMaxTextWidth   268
 #define kPendingHeight  34
 #define kScrollUnit     4
+#define kSideHeaderH    24
+#define kSideRowH       31
 
 /* Classic Mac Color QuickDraw palette (16-bit RGB components) */
 static RGBColor MakeRGB(uint8_t r, uint8_t g, uint8_t b)
@@ -54,7 +56,7 @@ static void LayoutBubble(ChatBubble *b)
 {
     short pos = 0;
     short maxLineW = 0;
-    short maxW = (b->role == CHAT_ROLE_SYSTEM) ? 460 : kMaxTextWidth;
+    short maxW = (b->role == CHAT_ROLE_SYSTEM) ? 356 : kMaxTextWidth;
 
     TextFont(kFontGeneva);
     TextSize(kBubbleFontSize);
@@ -720,6 +722,11 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
         break;
     }
 
+    case SCIM_UI_NAMING: {
+        DrawSparkle(12, cy, cv->animFrame);
+        break;
+    }
+
     case SCIM_UI_ERROR: {
         Rect dot;
         SetRect(&dot, 3, (short)(cy - 5), 13, (short)(cy + 5));
@@ -738,7 +745,7 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
     TextFace(0);
     if (cv->uiState == SCIM_UI_ERROR) {
         SetForeRGB(168, 28, 28);
-    } else if (cv->uiState == SCIM_UI_THINKING) {
+    } else if (cv->uiState == SCIM_UI_THINKING || cv->uiState == SCIM_UI_NAMING) {
         SetForeRGB(140, 88, 0);
     } else if (cv->uiState == SCIM_UI_COMPACTING) {
         SetForeRGB(82, 60, 162);
@@ -847,8 +854,147 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
     ResetColors();
 }
 
+/* Draw 1-to-2 wrapped lines of Geneva 9pt text inside a sidebar row */
+static void DrawSidebarTitle(const char *title, short x, short yTop, short maxW)
+{
+    short len = (short)strlen(title);
+    short pos = 0;
+    short line = 0;
+
+    TextFont(kFontGeneva);
+    TextSize(kLabelFontSize);
+    TextFace(0);
+
+    while (pos < len && line < 2) {
+        short lineStart = pos;
+        short lastSpace = -1;
+        short curLen = 0;
+
+        while (pos < len) {
+            char ch = title[pos];
+            short cw = TextWidth((Ptr)title, lineStart, (short)(curLen + 1));
+            if (cw > maxW && curLen > 0) {
+                if (line == 0 && lastSpace > lineStart) {
+                    curLen = (short)(lastSpace - lineStart);
+                    pos = (short)(lastSpace + 1);
+                }
+                break;
+            }
+            if (ch == ' ') lastSpace = pos;
+            curLen++;
+            pos++;
+        }
+
+        /* On 2nd line, add ".." if truncated */
+        if (line == 1 && pos < len && curLen > 2) {
+            char tmp[64];
+            short n = (curLen > 58) ? 58 : curLen;
+            while (n > 1 && TextWidth((Ptr)title, lineStart, n) + 10 > maxW) {
+                n--;
+            }
+            memcpy(tmp, title + lineStart, (size_t)n);
+            tmp[n] = '.';
+            tmp[n + 1] = '.';
+            MoveTo(x, (short)(yTop + 10 + line * 12));
+            DrawText((Ptr)tmp, 0, (short)(n + 2));
+        } else {
+            MoveTo(x, (short)(yTop + 10 + line * 12));
+            DrawText((Ptr)title, lineStart, curLen);
+        }
+        while (pos < len && title[pos] == ' ') pos++;
+        line++;
+    }
+}
+
+static void RenderSidebarContents(const ChatView *cv, short w, short h)
+{
+    Rect r, hdr, newBtn;
+    short i;
+
+    /* Clean light Platinum sidebar background */
+    SetRect(&r, 0, 0, w, h);
+    SetForeRGB(246, 247, 251);
+    PaintRect(&r);
+
+    /* Header strip */
+    SetRect(&hdr, 0, 0, w, kSideHeaderH);
+    SetForeRGB(228, 232, 240);
+    PaintRect(&hdr);
+    SetForeRGB(182, 188, 200);
+    MoveTo(0, (short)(kSideHeaderH - 1));
+    LineTo(w, (short)(kSideHeaderH - 1));
+
+    /* "Chats" heading */
+    TextFont(kFontGeneva);
+    TextSize(kLabelFontSize);
+    TextFace(bold);
+    SetForeRGB(44, 52, 68);
+    MoveTo(7, 16);
+    DrawString("\pChats");
+
+    /* "+ New" rounded cobalt pill button */
+    SetRect(&newBtn, (short)(w - 50), 4, (short)(w - 6), 20);
+    SetForeRGB(44, 112, 206);
+    PaintRoundRect(&newBtn, 8, 8);
+    SetForeRGB(26, 78, 158);
+    FrameRoundRect(&newBtn, 8, 8);
+    TextFace(bold);
+    SetForeRGB(255, 255, 255);
+    MoveTo((short)(newBtn.left + 8), (short)(newBtn.top + 11));
+    DrawString("\p+ New");
+    TextFace(0);
+
+    /* Chat rows */
+    for (i = 0; i < cv->sidebarCount; i++) {
+        short ry = (short)(kSideHeaderH + 2 + i * kSideRowH);
+        Rect rowR;
+        Boolean sel = (i == cv->sidebarActive);
+        short textX = 8;
+        short textMaxW = (short)(w - 14);
+
+        if (ry >= h) break;
+        SetRect(&rowR, 3, ry, (short)(w - 3), (short)(ry + kSideRowH - 2));
+
+        if (sel) {
+            SetForeRGB(44, 112, 206);
+            PaintRoundRect(&rowR, 7, 7);
+            SetForeRGB(28, 82, 162);
+            FrameRoundRect(&rowR, 7, 7);
+        } else {
+            /* Subtle row divider */
+            SetForeRGB(224, 228, 236);
+            MoveTo(6, (short)(ry + kSideRowH - 2));
+            LineTo((short)(w - 6), (short)(ry + kSideRowH - 2));
+        }
+
+        if (cv->sidebarItems[i].isNaming) {
+            Rect dot;
+            Boolean pulse = ((cv->animFrame / 2) & 1) != 0;
+            SetRect(&dot, 7, (short)(ry + 8), 12, (short)(ry + 13));
+            if (sel) {
+                SetForeRGB(255, pulse ? 234 : 204, pulse ? 120 : 80);
+            } else {
+                SetForeRGB(218, pulse ? 148 : 112, 16);
+            }
+            PaintOval(&dot);
+            textX = 16;
+            textMaxW = (short)(w - 22);
+        }
+
+        if (sel) {
+            SetForeRGB(255, 255, 255);
+        } else {
+            SetForeRGB(38, 44, 58);
+        }
+        DrawSidebarTitle(cv->sidebarItems[i].title, textX, (short)(ry + 4), textMaxW);
+    }
+
+    ResetColors();
+}
+
 void ChatView_Init(ChatView *cv, WindowPtr win, const Rect *frameRect,
-                   const Rect *statusRect, ControlHandle scrollBar)
+                   const Rect *sidebarRect, const Rect *statusRect,
+                   ControlHandle scrollBar)
 {
     Rect gwRect;
 
@@ -857,6 +1003,9 @@ void ChatView_Init(ChatView *cv, WindowPtr win, const Rect *frameRect,
     cv->frameRect = *frameRect;
     cv->viewRect = *frameRect;
     InsetRect(&cv->viewRect, 1, 1);
+    cv->sidebarFrameRect = *sidebarRect;
+    cv->sidebarViewRect = *sidebarRect;
+    InsetRect(&cv->sidebarViewRect, 1, 1);
     cv->statusRect = *statusRect;
     cv->scrollBar = scrollBar;
     cv->activeAssistantIdx = -1;
@@ -869,6 +1018,14 @@ void ChatView_Init(ChatView *cv, WindowPtr win, const Rect *frameRect,
     if (NewGWorld(&cv->offscreen, 0, &gwRect, NULL, NULL, useTempMem) != noErr &&
         NewGWorld(&cv->offscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
         cv->offscreen = NULL;
+    }
+
+    SetRect(&gwRect, 0, 0,
+            (short)(cv->sidebarViewRect.right - cv->sidebarViewRect.left),
+            (short)(cv->sidebarViewRect.bottom - cv->sidebarViewRect.top));
+    if (NewGWorld(&cv->sidebarOffscreen, 0, &gwRect, NULL, NULL, useTempMem) != noErr &&
+        NewGWorld(&cv->sidebarOffscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
+        cv->sidebarOffscreen = NULL;
     }
 
     SetRect(&gwRect, 0, 0,
@@ -886,18 +1043,58 @@ void ChatView_Dispose(ChatView *cv)
         DisposeGWorld(cv->offscreen);
         cv->offscreen = NULL;
     }
+    if (cv->sidebarOffscreen) {
+        DisposeGWorld(cv->sidebarOffscreen);
+        cv->sidebarOffscreen = NULL;
+    }
     if (cv->statusOffscreen) {
         DisposeGWorld(cv->statusOffscreen);
         cv->statusOffscreen = NULL;
     }
 }
 
-void ChatView_Clear(ChatView *cv)
+void ChatView_ClearNoDraw(ChatView *cv)
 {
     cv->bubbleCount = 0;
     cv->activeAssistantIdx = -1;
     cv->totalHeight = 0;
     cv->scrollY = 0;
+}
+
+short ChatView_AddBubbleNoDraw(ChatView *cv, ChatRole role, const char *text)
+{
+    ChatBubble *b;
+    size_t len;
+
+    if (cv->bubbleCount >= CHAT_MAX_BUBBLES) {
+        memmove(&cv->bubbles[0], &cv->bubbles[1],
+                sizeof(ChatBubble) * (CHAT_MAX_BUBBLES - 1));
+        cv->bubbleCount = CHAT_MAX_BUBBLES - 1;
+        if (cv->activeAssistantIdx > 0) cv->activeAssistantIdx--;
+        else if (cv->activeAssistantIdx == 0) cv->activeAssistantIdx = -1;
+    }
+
+    b = &cv->bubbles[cv->bubbleCount++];
+    memset(b, 0, sizeof(*b));
+    b->role = role;
+    len = text ? strlen(text) : 0;
+    if (len >= CHAT_MAX_TEXT) len = CHAT_MAX_TEXT - 1;
+    if (len > 0) memcpy(b->text, text, len);
+    b->text[len] = '\0';
+    b->textLen = (short)len;
+    b->layoutDirty = true;
+    return (short)(cv->bubbleCount - 1);
+}
+
+void ChatView_FinishBatch(ChatView *cv)
+{
+    ReflowAll(cv);
+    ChatView_ScrollToBottom(cv);
+}
+
+void ChatView_Clear(ChatView *cv)
+{
+    ChatView_ClearNoDraw(cv);
     SyncScrollBar(cv);
     ChatView_Draw(cv);
 }
@@ -1002,6 +1199,19 @@ void ChatView_SetContext(ChatView *cv, uint32_t used, uint32_t total, uint8_t co
     ChatView_DrawStatus(cv);
 }
 
+void ChatView_SetSidebar(ChatView *cv, const ChatSidebarItem *items, short count, short activeIdx)
+{
+    short i;
+    if (count < 0) count = 0;
+    if (count > CHAT_SIDEBAR_MAX) count = CHAT_SIDEBAR_MAX;
+    cv->sidebarCount = count;
+    cv->sidebarActive = activeIdx;
+    for (i = 0; i < count; i++) {
+        cv->sidebarItems[i] = items[i];
+    }
+    ChatView_DrawSidebar(cv);
+}
+
 void ChatView_TickAnim(ChatView *cv)
 {
     uint32_t now = TickCount();
@@ -1013,10 +1223,75 @@ void ChatView_TickAnim(ChatView *cv)
 
     ChatView_DrawStatus(cv);
 
-    /* Redraw chat pane only when an in-chat animation (pending bubble or live stream caret) is visible */
+    /* Redraw chat pane when an in-chat animation (pending bubble or live stream caret) is visible */
     if (ShowPendingBubble(cv) || cv->uiState == SCIM_UI_STREAMING) {
         ChatView_Draw(cv);
     }
+    if (cv->uiState == SCIM_UI_NAMING) {
+        ChatView_DrawSidebar(cv);
+    }
+}
+
+void ChatView_DrawSidebar(ChatView *cv)
+{
+    short w = (short)(cv->sidebarViewRect.right - cv->sidebarViewRect.left);
+    short h = (short)(cv->sidebarViewRect.bottom - cv->sidebarViewRect.top);
+    CGrafPtr savePort;
+    GDHandle saveDev;
+
+    if (!cv->window) return;
+    GetGWorld(&savePort, &saveDev);
+
+    if (cv->sidebarOffscreen) {
+        PixMapHandle pm = GetGWorldPixMap(cv->sidebarOffscreen);
+        Rect srcRect;
+        SetRect(&srcRect, 0, 0, w, h);
+
+        if (LockPixels(pm)) {
+            SetGWorld(cv->sidebarOffscreen, NULL);
+            RenderSidebarContents(cv, w, h);
+
+            SetGWorld((CGrafPtr)cv->window, saveDev);
+            ResetColors();
+            CopyBits((BitMap *)*pm,
+                     &cv->window->portBits,
+                     &srcRect, &cv->sidebarViewRect, srcCopy, NULL);
+            UnlockPixels(pm);
+        }
+    } else {
+        SetGWorld((CGrafPtr)cv->window, saveDev);
+        RenderSidebarContents(cv, w, h);
+    }
+
+    SetGWorld((CGrafPtr)cv->window, saveDev);
+    ResetColors();
+    FrameRect(&cv->sidebarFrameRect);
+
+    SetGWorld(savePort, saveDev);
+}
+
+short ChatView_SidebarHitTest(const ChatView *cv, Point localPt, Boolean *hitNewOut)
+{
+    short relX, relY, w, idx;
+    if (hitNewOut) *hitNewOut = false;
+    if (!PtInRect(localPt, &cv->sidebarViewRect)) return -1;
+
+    w = (short)(cv->sidebarViewRect.right - cv->sidebarViewRect.left);
+    relX = (short)(localPt.h - cv->sidebarViewRect.left);
+    relY = (short)(localPt.v - cv->sidebarViewRect.top);
+
+    /* "+ New" pill button in header */
+    if (relY >= 2 && relY <= 22 && relX >= w - 54 && relX <= w - 2) {
+        if (hitNewOut) *hitNewOut = true;
+        return -1;
+    }
+
+    if (relY < kSideHeaderH + 2) return -1;
+    idx = (short)((relY - (kSideHeaderH + 2)) / kSideRowH);
+    if (idx >= 0 && idx < cv->sidebarCount) {
+        return idx;
+    }
+    return -1;
 }
 
 void ChatView_Draw(ChatView *cv)

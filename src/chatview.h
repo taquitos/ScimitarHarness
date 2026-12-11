@@ -18,6 +18,13 @@ typedef enum {
 #define CHAT_MAX_BUBBLES     28
 #define CHAT_MAX_TEXT        2048
 #define CHAT_MAX_LINES       64
+#define CHAT_SIDEBAR_MAX     8
+#define CHAT_TITLE_MAX       72
+
+typedef struct {
+    char    title[CHAT_TITLE_MAX];
+    Boolean isNaming;
+} ChatSidebarItem;
 
 typedef struct {
     short offset;
@@ -41,10 +48,13 @@ typedef struct {
     WindowPtr       window;
     Rect            frameRect;
     Rect            viewRect;
+    Rect            sidebarFrameRect;
+    Rect            sidebarViewRect;
     Rect            statusRect;
     ControlHandle   scrollBar;
 
     GWorldPtr       offscreen;
+    GWorldPtr       sidebarOffscreen;
     GWorldPtr       statusOffscreen;
 
     short           bubbleCount;
@@ -62,13 +72,21 @@ typedef struct {
     uint32_t        ctxTotal;
     uint8_t         ctxCompactPct;
 
+    ChatSidebarItem sidebarItems[CHAT_SIDEBAR_MAX];
+    short           sidebarCount;
+    short           sidebarActive;
+
     ChatBubble      bubbles[CHAT_MAX_BUBBLES];
 } ChatView;
 
 void    ChatView_Init(ChatView *cv, WindowPtr win, const Rect *frameRect,
-                      const Rect *statusRect, ControlHandle scrollBar);
+                      const Rect *sidebarRect, const Rect *statusRect,
+                      ControlHandle scrollBar);
 void    ChatView_Dispose(ChatView *cv);
 void    ChatView_Clear(ChatView *cv);
+void    ChatView_ClearNoDraw(ChatView *cv);
+short   ChatView_AddBubbleNoDraw(ChatView *cv, ChatRole role, const char *text);
+void    ChatView_FinishBatch(ChatView *cv);
 
 short   ChatView_AddBubble(ChatView *cv, ChatRole role, const char *text);
 void    ChatView_BeginAssistant(ChatView *cv);
@@ -77,10 +95,13 @@ void    ChatView_EndAssistant(ChatView *cv, Boolean ok, const char *errMsg);
 
 void    ChatView_SetState(ChatView *cv, ScimitarUIState st, uint32_t metric, const char *statusMsg);
 void    ChatView_SetContext(ChatView *cv, uint32_t used, uint32_t total, uint8_t compactPct);
+void    ChatView_SetSidebar(ChatView *cv, const ChatSidebarItem *items, short count, short activeIdx);
 void    ChatView_TickAnim(ChatView *cv);
 
 void    ChatView_Draw(ChatView *cv);
+void    ChatView_DrawSidebar(ChatView *cv);
 void    ChatView_DrawStatus(ChatView *cv);
+short   ChatView_SidebarHitTest(const ChatView *cv, Point localPt, Boolean *hitNewOut);
 
 void    ChatView_ScrollTo(ChatView *cv, int32_t newY);
 void    ChatView_ScrollBy(ChatView *cv, int32_t deltaY);

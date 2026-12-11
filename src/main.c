@@ -22,6 +22,7 @@
 #include "prefs.h"
 #include "mactcp.h"
 #include "chatview.h"
+#include "chatstore.h"
 
 /* Resource IDs */
 #define rMenuBar        128
@@ -34,10 +35,12 @@
 #define iAbout          1
 
 #define mFile           129
-#define iClear          1
-#define iCompact        2
-#define iSettings       4
-#define iQuit           6
+#define iNewChat        1
+#define iClear          2
+#define iDeleteChat     3
+#define iCompact        4
+#define iSettings       6
+#define iQuit           8
 
 #define mEdit           130
 #define iCut            1
@@ -66,12 +69,13 @@
 #define kPushButProc    0
 #define kScrollBarProc  16
 
-/* Window content layout (608 x 314) */
-static const Rect kLogFrame    = {   8,   8, 240, 584 };
+/* Window content layout (608 x 314): left chat sidebar + right chat viewport */
+static const Rect kSidebarRect = {   8,   8, 290, 156 };
+static const Rect kLogFrame    = {   8, 164, 240, 584 };
 static const Rect kScrollRect  = {   8, 584, 240, 600 };
-static const Rect kInputFrame  = { 248,   8, 290, 502 };
-static const Rect kInputView   = { 252,  12, 286, 498 };
-static const Rect kButtonRect  = { 253, 512, 285, 600 };
+static const Rect kInputFrame  = { 248, 164, 290, 514 };
+static const Rect kInputView   = { 252, 168, 286, 510 };
+static const Rect kButtonRect  = { 253, 524, 285, 600 };
 static const Rect kStatusRect  = { 295,   8, 312, 600 };
 
 static WindowPtr      gWindow    = NULL;
@@ -82,6 +86,12 @@ static Boolean        gDone      = false;
 
 static ScimitarClient gClient;
 static ChatView       gChatView;
+static ChatStore      gChatStore;
+
+static const char kWelcomeReady[] =
+    "ScimitarHarness ready. Type a message below and press Return.";
+static const char kWelcomeFirst[] =
+    "Welcome to ScimitarHarness! Open File -> Settings... (Cmd-,) to configure.";
 
 static void CToP(const char *src, Str255 dst)
 {
@@ -128,6 +138,23 @@ static void FormatReadyStatus(char *buf, size_t cap)
     char shortModel[32];
     Prefs_ShortModelName(gClient.prefs.model, shortModel, (short)sizeof(shortModel));
     snprintf(buf, cap, "Ready  |  %s  (Cmd-, Settings)", shortModel);
+}
+
+static void UpdateWindowTitle(void)
+{
+    char title[CHAT_TITLE_MAX];
+    char full[112];
+    Str255 pstr;
+
+    if (!gWindow) return;
+    ChatStore_GetActiveTitle(&gChatStore, title, (short)sizeof(title));
+    if (title[0] && strcmp(title, "New Chat") != 0) {
+        snprintf(full, sizeof(full), "ScimitarHarness - %s", title);
+    } else {
+        snprintf(full, sizeof(full), "ScimitarHarness");
+    }
+    CToP(full, pstr);
+    SetWTitle(gWindow, pstr);
 }
 
 static void DrawDefaultButtonOutline(Boolean active)
@@ -204,6 +231,10 @@ static void OnStateChange(ScimitarUIState st, uint32_t metric, void *ctx)
         ChatView_SetState(&gChatView, SCIM_UI_COMPACTING, metric, buf);
         UpdateSendButton(true);
         break;
+    case SCIM_UI_NAMING:
+        snprintf(buf, sizeof(buf), "Naming chat...");
+        ChatView_SetState(&gChatView, SCIM_UI_NAMING, metric, buf);
+        break;
     case SCIM_UI_ERROR:
         /* Final error message is set in OnDone / OnCompacted */
         break;
@@ -217,20 +248,46 @@ static void OnToken(const char *text, short len, void *ctx)
     SyncContextMeter();
 }
 
+static void OnTitle(const char *title, void *ctx)
+{
+    (void)ctx;
+    ChatStore_SetActiveTitle(&gChatStore, title, true);
+    ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+    ChatStore_SyncSidebar(&gChatStore, &gChatView);
+    UpdateWindowTitle();
+}
+
 static void OnDone(Boolean ok, const char *errMsg, void *ctx)
 {
     char buf[160];
     (void)ctx;
 
     ChatView_EndAssistant(&gChatView, ok, errMsg);
+    ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
     SyncContextMeter();
     if (!ok && errMsg && errMsg[0]) {
         ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errMsg);
-    } else {
-        FormatReadyStatus(buf, sizeof(buf));
-        ChatView_SetState(&gChatView, SCIM_UI_READY, gClient.streamChars, buf);
+        UpdateSendButton(false);
+        return;
     }
+
+    FormatReadyStatus(buf, sizeof(buf));
+    ChatView_SetState(&gChatView, SCIM_UI_READY, gClient.streamChars, buf);
     UpdateSendButton(false);
+
+    /* Ask the LLM for a 5-8 word title after the first successful exchange in an untitled chat */
+    if (ok && !ChatStore_ActiveHasTitle(&gChatStore)) {
+        char firstPrompt[384];
+        if (ChatStore_GetActiveFirstPrompt(&gChatStore, firstPrompt, (short)sizeof(firstPrompt))) {
+            ChatStore_SetActiveNaming(&gChatStore, true);
+            ChatStore_SyncSidebar(&gChatStore, &gChatView);
+            if (!Scimitar_StartTitle(&gClient, firstPrompt, NULL, 0)) {
+                char fallback[CHAT_TITLE_MAX];
+                Scimitar_MakeFallbackTitle(firstPrompt, fallback, (short)sizeof(fallback));
+                OnTitle(fallback, NULL);
+            }
+        }
+    }
 }
 
 static void OnCompacted(uint32_t beforeTokens, uint32_t afterTokens,
@@ -259,6 +316,7 @@ static void OnCompacted(uint32_t beforeTokens, uint32_t afterTokens,
         ChatView_AddBubble(&gChatView, CHAT_ROLE_ERROR, errMsg);
         ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errMsg);
     }
+    ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
 
     if (gClient.state == SCIM_IDLE) {
         if (ok) {
@@ -269,19 +327,67 @@ static void OnCompacted(uint32_t beforeTokens, uint32_t afterTokens,
     }
 }
 
+static Boolean EnsureIdleForChatSwitch(void)
+{
+    if (gClient.state == SCIM_IDLE) return true;
+    if (gClient.activeOp == SCIM_OP_TITLE) {
+        Scimitar_Abort(&gClient);
+        return true;
+    }
+    SysBeep(10);
+    return false;
+}
+
+static void NewChat(void)
+{
+    char buf[160];
+    if (!EnsureIdleForChatSwitch()) return;
+    if (!ChatStore_NewChat(&gChatStore, &gClient, &gChatView, kWelcomeReady)) {
+        SysBeep(10);
+        return;
+    }
+    SyncContextMeter();
+    FormatReadyStatus(buf, sizeof(buf));
+    ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
+    UpdateWindowTitle();
+    UpdateSendButton(false);
+}
+
+static void SwitchChat(short idx)
+{
+    char buf[160];
+    if (!EnsureIdleForChatSwitch()) return;
+    if (!ChatStore_SwitchTo(&gChatStore, idx, &gClient, &gChatView)) return;
+    SyncContextMeter();
+    FormatReadyStatus(buf, sizeof(buf));
+    ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
+    UpdateWindowTitle();
+    UpdateSendButton(false);
+}
+
+static void DeleteChat(void)
+{
+    char buf[160];
+    if (!EnsureIdleForChatSwitch()) return;
+    ChatStore_DeleteActive(&gChatStore, &gClient, &gChatView, kWelcomeReady);
+    SyncContextMeter();
+    FormatReadyStatus(buf, sizeof(buf));
+    ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
+    UpdateWindowTitle();
+    UpdateSendButton(false);
+}
+
 static void ClearChat(void)
 {
     char buf[160];
     if (gClient.state != SCIM_IDLE) {
         Scimitar_Abort(&gClient);
     }
-    Scimitar_ClearHistory(&gClient);
-    ChatView_Clear(&gChatView);
-    ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
-                       "ScimitarHarness ready. Type a message below and press Return.");
+    ChatStore_ResetActive(&gChatStore, &gClient, &gChatView, kWelcomeReady);
     SyncContextMeter();
     FormatReadyStatus(buf, sizeof(buf));
     ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
+    UpdateWindowTitle();
     UpdateSendButton(false);
 }
 
@@ -309,7 +415,7 @@ static void SendPrompt(void)
     short start, end;
     GrafPtr savePort;
 
-    if (gClient.state != SCIM_IDLE) {
+    if (gClient.state != SCIM_IDLE && gClient.activeOp != SCIM_OP_TITLE) {
         Scimitar_Abort(&gClient);
         return;
     }
@@ -346,9 +452,17 @@ static void SendPrompt(void)
     TECalText(gInputTE);
     SetPort(savePort);
 
+    /* Record initial prompt for preview + LLM 5-8 word chat naming */
+    if (!ChatStore_ActiveHasTitle(&gChatStore)) {
+        ChatStore_RecordFirstPrompt(&gChatStore, prompt + start);
+        ChatStore_SyncSidebar(&gChatStore, &gChatView);
+        UpdateWindowTitle();
+    }
+
     /* Right-aligned user bubble + placeholder left-side assistant bubble */
     ChatView_AddBubble(&gChatView, CHAT_ROLE_USER, prompt + start);
     ChatView_BeginAssistant(&gChatView);
+    ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
 
     errBuf[0] = '\0';
     if (!Scimitar_StartChat(&gClient, prompt + start, errBuf, sizeof(errBuf))) {
@@ -489,6 +603,7 @@ static void DrawWindow(WindowPtr w)
     SetPort(w);
     EraseRect(&w->portRect);
 
+    ChatView_DrawSidebar(&gChatView);
     ChatView_Draw(&gChatView);
 
     r = kInputFrame;
@@ -499,7 +614,7 @@ static void DrawWindow(WindowPtr w)
     }
 
     DrawControls(w);
-    DrawDefaultButtonOutline(gClient.state == SCIM_IDLE);
+    DrawDefaultButtonOutline(gClient.state == SCIM_IDLE || gClient.activeOp == SCIM_OP_TITLE);
     ChatView_DrawStatus(&gChatView);
 }
 
@@ -517,10 +632,12 @@ static void DoMenuCommand(long menuResult)
 
     case mFile:
         switch (item) {
-        case iClear:    ClearChat();        break;
-        case iCompact:  CompactChatNow();   break;
-        case iSettings: DoSettingsDialog(); break;
-        case iQuit:     gDone = true;       break;
+        case iNewChat:    NewChat();          break;
+        case iClear:      ClearChat();        break;
+        case iDeleteChat: DeleteChat();       break;
+        case iCompact:    CompactChatNow();   break;
+        case iSettings:   DoSettingsDialog(); break;
+        case iQuit:       gDone = true;       break;
         }
         break;
 
@@ -579,6 +696,17 @@ static void HandleContentClick(WindowPtr w, EventRecord *event)
         return;
     }
 
+    if (PtInRect(localPt, &kSidebarRect)) {
+        Boolean hitNew = false;
+        short idx = ChatView_SidebarHitTest(&gChatView, localPt, &hitNew);
+        if (hitNew) {
+            NewChat();
+        } else if (idx >= 0) {
+            SwitchChat(idx);
+        }
+        return;
+    }
+
     if (PtInRect(localPt, &kInputFrame)) {
         TEClick(localPt, extend, gInputTE);
     }
@@ -601,7 +729,7 @@ static void HandleKey(EventRecord *event)
     }
 
     if (ch == '\r' || ch == 0x03) {
-        if (gClient.state == SCIM_IDLE) {
+        if (gClient.state == SCIM_IDLE || gClient.activeOp == SCIM_OP_TITLE) {
             SendPrompt();
         }
         return;
@@ -724,18 +852,16 @@ int main(void)
     gScrollBar = NewControl(gWindow, &kScrollRect, "\p", true, 0, 0, 0, kScrollBarProc, 0);
     gSendBtn   = NewControl(gWindow, &kButtonRect, "\pSend", true, 0, 0, 1, kPushButProc, 0);
 
-    ChatView_Init(&gChatView, gWindow, &kLogFrame, &kStatusRect, gScrollBar);
+    ChatView_Init(&gChatView, gWindow, &kLogFrame, &kSidebarRect, &kStatusRect, gScrollBar);
 
     loadedPrefs = Prefs_Load(&prefs);
-    Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone, OnCompacted, NULL);
+    Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone, OnCompacted, OnTitle, NULL);
 
-    if (loadedPrefs) {
-        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
-                           "ScimitarHarness ready. Type a message below and press Return.");
-    } else {
-        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
-                           "Welcome to ScimitarHarness! Open File -> Settings... (Cmd-,) to configure.");
-    }
+    ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                       loadedPrefs ? kWelcomeReady : kWelcomeFirst);
+    ChatStore_Init(&gChatStore, &gClient, &gChatView);
+    ChatStore_SyncSidebar(&gChatStore, &gChatView);
+    UpdateWindowTitle();
 
     SyncContextMeter();
     FormatReadyStatus(statusBuf, sizeof(statusBuf));
@@ -759,6 +885,7 @@ int main(void)
     }
 
     Scimitar_Shutdown(&gClient);
+    ChatStore_Dispose(&gChatStore);
     ChatView_Dispose(&gChatView);
     if (gInputTE) TEDispose(gInputTE);
     if (gWindow) DisposeWindow(gWindow);

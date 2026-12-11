@@ -58,7 +58,7 @@ static uint32_t EstimateContextTokens(const ScimitarClient *c)
     for (i = 0; i < c->historyCount; i++) {
         tok += EstimateTextTokens(c->history[i].text) + 4;
     }
-    if (!c->isCompacting && c->state != SCIM_IDLE && c->streamChars > 0) {
+    if (c->activeOp == SCIM_OP_CHAT && c->state != SCIM_IDLE && c->streamChars > 0) {
         tok += (c->streamChars + 3) / 4;
     }
     return tok;
@@ -378,6 +378,110 @@ static Boolean BuildCompactRequest(ScimitarClient *c)
     return WrapHTTPPost(c, sHttpBody, bpos);
 }
 
+static Boolean BuildTitleRequest(ScimitarClient *c, const char *firstPrompt)
+{
+    short bpos = 0;
+    short cap = (short)sizeof(sHttpBody) - 1;
+
+    AppendLiteral(sHttpBody, cap, &bpos, "{\"model\":");
+    AppendJSONString(sHttpBody, cap, &bpos, c->prefs.model);
+    AppendLiteral(sHttpBody, cap, &bpos, ",\"stream\":true,\"max_tokens\":64");
+
+    /* Keep title generation snappy when reasoning_effort is configured */
+    if (c->prefs.reasoningEffort[0]) {
+        const char *eff = (strcmp(c->prefs.reasoningEffort, "none") == 0) ? "none" : "low";
+        AppendLiteral(sHttpBody, cap, &bpos, ",\"reasoning_effort\":");
+        AppendJSONString(sHttpBody, cap, &bpos, eff);
+    }
+
+    AppendLiteral(sHttpBody, cap, &bpos,
+                  ",\"messages\":[{\"role\":\"system\",\"content\":"
+                  "\"Write a concise 5 to 8 word title describing the user's message. "
+                  "Output ONLY the plain title text with no quotes, numbering, markdown, "
+                  "or trailing period.\"},{\"role\":\"user\",\"content\":");
+    AppendJSONString(sHttpBody, cap, &bpos, firstPrompt);
+    AppendLiteral(sHttpBody, cap, &bpos, "}]}");
+    sHttpBody[bpos] = '\0';
+
+    return WrapHTTPPost(c, sHttpBody, bpos);
+}
+
+static void SanitizeTitle(const char *raw, char *out, short outSize)
+{
+    const char *p = raw;
+    short n = 0;
+    Boolean lastSpace = true;
+
+    if (!out || outSize <= 1) return;
+    out[0] = '\0';
+    if (!raw) return;
+
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ||
+           *p == '"' || *p == '\'' || *p == '#' || *p == '*' || *p == '-') {
+        p++;
+    }
+
+    while (*p && *p != '\r' && *p != '\n' && n < outSize - 1) {
+        char ch = *p++;
+        if (ch == '"' || ch == '*' || ch == '`') continue;
+        if (ch == '\t') ch = ' ';
+        if (ch == ' ') {
+            if (lastSpace) continue;
+            lastSpace = true;
+        } else {
+            lastSpace = false;
+        }
+        out[n++] = ch;
+    }
+
+    while (n > 0 && (out[n - 1] == ' ' || out[n - 1] == '.' ||
+                     out[n - 1] == ':' || out[n - 1] == '\'')) {
+        n--;
+    }
+    out[n] = '\0';
+}
+
+void Scimitar_MakeFallbackTitle(const char *prompt, char *out, short outSize)
+{
+    const char *p = prompt;
+    short n = 0;
+    short words = 0;
+    Boolean inWord = false;
+
+    if (!out || outSize <= 1) return;
+    out[0] = '\0';
+    if (!prompt || !prompt[0]) {
+        strncpy(out, "New Chat", (size_t)(outSize - 1));
+        out[outSize - 1] = '\0';
+        return;
+    }
+
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    while (*p && n < outSize - 1) {
+        char ch = *p++;
+        if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+        if (ch == ' ') {
+            if (inWord) {
+                words++;
+                inWord = false;
+                if (words >= 6) break;
+                out[n++] = ' ';
+            }
+        } else {
+            inWord = true;
+            out[n++] = ch;
+        }
+    }
+    while (n > 0 && (out[n - 1] == ' ' || out[n - 1] == '.' || out[n - 1] == '?')) {
+        n--;
+    }
+    out[n] = '\0';
+    if (n == 0) {
+        strncpy(out, "New Chat", (size_t)(outSize - 1));
+        out[outSize - 1] = '\0';
+    }
+}
+
 static void EmitMacCodepoint(char *out, short outCap, short *outLen, uint32_t cp)
 {
     if (*outLen + 4 >= outCap) return;
@@ -532,9 +636,9 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
         return;
     }
 
-    /* Parse exact server usage block when present (even on usage-only final chunks) */
+    /* Parse exact server usage block for normal chat turns */
     usage = FindJSONKey(p, "usage");
-    if (usage && *usage == '{' && !c->isCompacting) {
+    if (usage && *usage == '{' && c->activeOp == SCIM_OP_CHAT) {
         uint32_t tot = 0, pt = 0, ct = 0;
         if (ParseJSONUint32(FindJSONKey(usage + 1, "total_tokens"), &tot) && tot > 0) {
             c->lastServerTotalTokens = tot;
@@ -567,8 +671,10 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
         }
         if (rlen > 0) {
             c->thinkingChars += rlen;
-            if (c->isCompacting) {
+            if (c->activeOp == SCIM_OP_COMPACT) {
                 NotifyState(c, SCIM_UI_COMPACTING, c->thinkingChars + c->streamChars);
+            } else if (c->activeOp == SCIM_OP_TITLE) {
+                NotifyState(c, SCIM_UI_NAMING, 0);
             } else if (!c->gotAnyToken) {
                 NotifyState(c, SCIM_UI_THINKING, c->thinkingChars);
             }
@@ -629,8 +735,10 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
             c->curReply[c->curReplyLen] = '\0';
         }
 
-        if (c->isCompacting) {
+        if (c->activeOp == SCIM_OP_COMPACT) {
             NotifyState(c, SCIM_UI_COMPACTING, c->streamChars);
+        } else if (c->activeOp == SCIM_OP_TITLE) {
+            NotifyState(c, SCIM_UI_NAMING, c->streamChars);
         } else {
             if (!c->hasServerUsage) {
                 c->usedTokens = c->baseTokens + (c->streamChars + 3u) / 4u;
@@ -713,7 +821,7 @@ static void IssueNextRecv(ScimitarClient *c)
 }
 
 static Boolean OpenPreparedRequest(ScimitarClient *c, ip_addr remoteIP,
-                                   ScimitarUIState initialUI,
+                                   ScimitarOp op, ScimitarUIState initialUI,
                                    char *errOut, short errOutSize)
 {
     TCPiopb createPB;
@@ -744,6 +852,7 @@ static Boolean OpenPreparedRequest(ScimitarClient *c, ip_addr remoteIP,
         c->stream = createPB.tcpStream;
     }
 
+    c->activeOp = op;
     c->reqSent = 0;
     c->chunkLen = 0;
     c->waitUntilTick = 0;
@@ -782,7 +891,30 @@ static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
         ProcessLine(c);
     }
 
-    if (c->isCompacting) {
+    if (c->activeOp == SCIM_OP_TITLE) {
+        char title[72];
+        ResetStreamConn(c, !ok);
+        c->activeOp = SCIM_OP_CHAT;
+        if (ok && c->curReplyLen > 0) {
+            SanitizeTitle(c->curReply, title, (short)sizeof(title));
+        } else {
+            title[0] = '\0';
+        }
+        if (!title[0]) {
+            Scimitar_MakeFallbackTitle(c->titlePrompt, title, (short)sizeof(title));
+        }
+        if (c->onTitle) {
+            c->onTitle(title, c->cbCtx);
+        }
+        NotifyState(c, SCIM_UI_READY, c->usedTokens);
+        if (ShouldAutoCompact(c, 0)) {
+            char errBuf[128];
+            StartCompactInternal(c, true, errBuf, sizeof(errBuf));
+        }
+        return;
+    }
+
+    if (c->activeOp == SCIM_OP_COMPACT) {
         Boolean wasAuto = c->compactAutoTriggered;
         uint32_t beforeTok = c->compactBeforeTokens;
         Boolean hadPending = c->hasPendingPrompt;
@@ -793,7 +925,7 @@ static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
             nextPrompt[sizeof(nextPrompt) - 1] = '\0';
         }
         c->hasPendingPrompt = false;
-        c->isCompacting = false;
+        c->activeOp = SCIM_OP_CHAT;
         c->compactAutoTriggered = false;
 
         ResetStreamConn(c, !ok);
@@ -848,6 +980,7 @@ static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
         return;
     }
 
+    /* Normal chat turn completion */
     if (ok && c->curReplyLen > 0) {
         PushHistory(c, "assistant", c->curReply);
     }
@@ -860,8 +993,8 @@ static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
         c->onDone(ok, errMsg, c->cbCtx);
     }
 
-    /* Post-turn auto-compact if context usage reached configured threshold */
-    if (ok && ShouldAutoCompact(c, 0)) {
+    /* If onDone already started title generation (or another op), defer auto-compact until idle */
+    if (ok && c->state == SCIM_IDLE && ShouldAutoCompact(c, 0)) {
         char errBuf[128];
         StartCompactInternal(c, true, errBuf, sizeof(errBuf));
     }
@@ -871,16 +1004,19 @@ void Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
                    ScimitarStateCallback onState,
                    ScimitarTokenCallback onToken,
                    ScimitarDoneCallback onDone,
-                   ScimitarCompactCallback onCompacted, void *ctx)
+                   ScimitarCompactCallback onCompacted,
+                   ScimitarTitleCallback onTitle, void *ctx)
 {
     memset(c, 0, sizeof(*c));
     c->prefs = *prefs;
     c->uiState = SCIM_UI_READY;
+    c->activeOp = SCIM_OP_CHAT;
     c->needsHarnessPrompt = true;
     c->onState = onState;
     c->onToken = onToken;
     c->onDone = onDone;
     c->onCompacted = onCompacted;
+    c->onTitle = onTitle;
     c->cbCtx = ctx;
     c->usedTokens = EstimateContextTokens(c);
 }
@@ -892,7 +1028,38 @@ void Scimitar_ClearHistory(ScimitarClient *c)
     c->hasPendingPrompt = false;
     c->hasServerUsage = false;
     c->lastServerTotalTokens = 0;
+    c->compactionCount = 0;
     c->usedTokens = EstimateContextTokens(c);
+}
+
+void Scimitar_ExportHistory(const ScimitarClient *c, ScimitarHistoryState *out)
+{
+    if (!c || !out) return;
+    memcpy(out->history, c->history, sizeof(out->history));
+    out->historyCount = c->historyCount;
+    out->needsHarnessPrompt = c->needsHarnessPrompt;
+    out->usedTokens = c->usedTokens;
+    out->lastServerTotalTokens = c->lastServerTotalTokens;
+    out->hasServerUsage = c->hasServerUsage;
+    out->compactionCount = c->compactionCount;
+}
+
+void Scimitar_ImportHistory(ScimitarClient *c, const ScimitarHistoryState *in)
+{
+    if (!c || !in) return;
+    memcpy(c->history, in->history, sizeof(c->history));
+    c->historyCount = in->historyCount;
+    if (c->historyCount < 0) c->historyCount = 0;
+    if (c->historyCount > SCIM_MAX_HISTORY) c->historyCount = SCIM_MAX_HISTORY;
+    c->needsHarnessPrompt = in->needsHarnessPrompt;
+    c->usedTokens = in->usedTokens;
+    c->lastServerTotalTokens = in->lastServerTotalTokens;
+    c->hasServerUsage = in->hasServerUsage;
+    c->compactionCount = in->compactionCount;
+    c->hasPendingPrompt = false;
+    if (!c->hasServerUsage && c->usedTokens == 0) {
+        c->usedTokens = EstimateContextTokens(c);
+    }
 }
 
 static Boolean StartChatInternal(ScimitarClient *c, const char *prompt,
@@ -930,8 +1097,7 @@ static Boolean StartChatInternal(ScimitarClient *c, const char *prompt,
         return false;
     }
 
-    c->isCompacting = false;
-    return OpenPreparedRequest(c, remoteIP, SCIM_UI_CONNECTING, errOut, errOutSize);
+    return OpenPreparedRequest(c, remoteIP, SCIM_OP_CHAT, SCIM_UI_CONNECTING, errOut, errOutSize);
 }
 
 static Boolean StartCompactInternal(ScimitarClient *c, Boolean autoTriggered,
@@ -959,15 +1125,41 @@ static Boolean StartCompactInternal(ScimitarClient *c, Boolean autoTriggered,
         return false;
     }
 
-    c->isCompacting = true;
     c->compactAutoTriggered = autoTriggered;
     c->compactBeforeTokens = c->usedTokens;
-    return OpenPreparedRequest(c, remoteIP, SCIM_UI_COMPACTING, errOut, errOutSize);
+    return OpenPreparedRequest(c, remoteIP, SCIM_OP_COMPACT, SCIM_UI_COMPACTING,
+                               errOut, errOutSize);
+}
+
+Boolean Scimitar_StartTitle(ScimitarClient *c, const char *firstPrompt,
+                            char *errOut, short errOutSize)
+{
+    ip_addr remoteIP;
+
+    if (c->state != SCIM_IDLE) return false;
+    if (!firstPrompt || !firstPrompt[0]) return false;
+    if (!Scimitar_ParseIPv4(c->prefs.host, &remoteIP)) return false;
+    if (!EnsureIPP(c, errOut, errOutSize)) return false;
+
+    strncpy(c->titlePrompt, firstPrompt, sizeof(c->titlePrompt) - 1);
+    c->titlePrompt[sizeof(c->titlePrompt) - 1] = '\0';
+
+    if (!BuildTitleRequest(c, c->titlePrompt)) return false;
+    return OpenPreparedRequest(c, remoteIP, SCIM_OP_TITLE, SCIM_UI_NAMING, errOut, errOutSize);
 }
 
 Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
                            char *errOut, short errOutSize)
 {
+    /* If background title naming is in flight when user sends next message, finalize fallback title */
+    if (c->state != SCIM_IDLE && c->activeOp == SCIM_OP_TITLE) {
+        char fallback[72];
+        ResetStreamConn(c, true);
+        c->activeOp = SCIM_OP_CHAT;
+        Scimitar_MakeFallbackTitle(c->titlePrompt, fallback, (short)sizeof(fallback));
+        if (c->onTitle) c->onTitle(fallback, c->cbCtx);
+    }
+
     if (c->state != SCIM_IDLE) {
         if (errOut) snprintf(errOut, errOutSize, "Already busy.");
         return false;
@@ -1023,7 +1215,13 @@ void Scimitar_Poll(ScimitarClient *c)
         /* Brief settle protects optimistic NAT routers whose connect() is async */
         c->waitUntilTick = TickCount() + 15;
         c->state = SCIM_CONNECT_WAIT;
-        NotifyState(c, c->isCompacting ? SCIM_UI_COMPACTING : SCIM_UI_WORKING, 0);
+        if (c->activeOp == SCIM_OP_COMPACT) {
+            NotifyState(c, SCIM_UI_COMPACTING, 0);
+        } else if (c->activeOp == SCIM_OP_TITLE) {
+            NotifyState(c, SCIM_UI_NAMING, 0);
+        } else {
+            NotifyState(c, SCIM_UI_WORKING, 0);
+        }
         break;
 
     case SCIM_SENDING:
@@ -1083,19 +1281,23 @@ void Scimitar_Poll(ScimitarClient *c)
 
 void Scimitar_Abort(ScimitarClient *c)
 {
-    Boolean wasCompacting;
+    ScimitarOp prevOp;
     if (c->state == SCIM_IDLE) return;
-    wasCompacting = c->isCompacting;
-    c->isCompacting = false;
+    prevOp = c->activeOp;
+    c->activeOp = SCIM_OP_CHAT;
     c->hasPendingPrompt = false;
     c->compactAutoTriggered = false;
     ResetStreamConn(c, true);
     NotifyState(c, SCIM_UI_READY, c->streamChars);
-    if (wasCompacting) {
+    if (prevOp == SCIM_OP_COMPACT) {
         if (c->onCompacted) {
             c->onCompacted(c->compactBeforeTokens, c->usedTokens, false,
                            "Compaction stopped.", false, c->cbCtx);
         }
+    } else if (prevOp == SCIM_OP_TITLE) {
+        char fallback[72];
+        Scimitar_MakeFallbackTitle(c->titlePrompt, fallback, (short)sizeof(fallback));
+        if (c->onTitle) c->onTitle(fallback, c->cbCtx);
     } else if (c->onDone) {
         c->onDone(false, "Stopped.", c->cbCtx);
     }

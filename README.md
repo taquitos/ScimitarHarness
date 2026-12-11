@@ -8,6 +8,10 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
 
 ## Features
 
+- **Multiple independent chats with LLM auto-naming (`src/chatstore.c`, `src/chatview.c`)**:
+  - Left-hand Platinum **Chats** sidebar (`+ New` button or `File → New Chat` / `⌘N`, up to 8 concurrent chats stored in Mac OS Temporary Memory via `TempNewHandle`).
+  - After the first exchange in a new chat, the LLM automatically generates a concise **5–8 word title** describing the initial prompt (displayed in both the sidebar and the window title bar).
+  - Click any chat in the sidebar to switch instantly with isolated conversation history, chat bubbles, harness prompt state, and context meter (`File → Delete Chat` / `⌘D` removes the active chat).
 - **Color QuickDraw chat bubbles (`src/chatview.c`)**: double-buffered offscreen `GWorld` viewport with user messages in right-aligned cobalt-blue bubbles, LLM responses in left-aligned Platinum gray bubbles, centered system status pills, and soft-red error bubbles.
 - **Live state animations**:
   - **Ready**: gently breathing green status orb.
@@ -16,6 +20,7 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
   - **Thinking**: pulsing golden 4-point sparkle + warm cream `Assistant (thinking)` bubble with live character counter whenever reasoning models emit `delta.reasoning_content` or `delta.reasoning`.
   - **Streaming**: 4-bar live token equalizer wave in the status bar + blinking blue caret at the tip of the growing assistant bubble.
   - **Compacting**: animated inward-compressing indigo chevrons (`>▪<`) in both the status bar and a lavender `ScimitarHarness (compacting)` bubble while summarizing conversation context.
+  - **Naming**: animated sparkle in the status bar and sidebar while the LLM generates a 5–8 word chat title.
   - **Error**: crisp red `!` badge + soft-red error bubble.
 - **Short model badge & live context meter**: hides long model/quantization suffixes in the main UI (showing only the leading model family token, e.g., `GLM` or `Qwen3`) and renders a color-coded status-bar context gauge with an auto-compact threshold tick plus live `Ctx used/total (free)` counts (using exact SSE `usage` when reported, with automatic local token estimation fallback).
 - **Harness prompt & automatic context compaction**:
