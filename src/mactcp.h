@@ -7,28 +7,9 @@
 
 #include "prefs.h"
 
-/* Classic MacTCP (.IPP) driver csCodes */
-enum {
-    kTCPCreate       = 30,
-    kTCPPassiveOpen  = 31,
-    kTCPActiveOpen   = 32,
-    kTCPSend         = 34,
-    kTCPNoCopyRcv    = 35,
-    kTCPRcvBfrReturn = 36,
-    kTCPRcv          = 37,
-    kTCPClose        = 38,
-    kTCPAbort        = 39,
-    kTCPStatus       = 40,
-    kTCPRelease      = 41
-};
-
-/* Common MacTCP OSErr codes */
-enum {
-    kTCPInProgress           = 1,
-    kTCPConnectionClosing    = -23008,
-    kTCPCommandTimeout       = -23015,
-    kTCPConnectionTerminated = -23016
-};
+/* Official MacTCP csCodes (TCPCreate=30 .. TCPRelease=42) and OSErr codes
+ * (inProgress=1, connectionClosing=-23005, connectionTerminated=-23012,
+ * commandTimeout=-23016) are provided directly by <Devices.h>/<Multiverse.h>. */
 
 typedef enum {
     SCIM_IDLE = 0,
@@ -39,6 +20,16 @@ typedef enum {
     SCIM_RECEIVING
 } ScimitarState;
 
+typedef enum {
+    SCIM_UI_READY = 0,
+    SCIM_UI_CONNECTING,
+    SCIM_UI_WORKING,
+    SCIM_UI_THINKING,
+    SCIM_UI_STREAMING,
+    SCIM_UI_ERROR
+} ScimitarUIState;
+
+typedef void (*ScimitarStateCallback)(ScimitarUIState uiState, uint32_t metric, void *ctx);
 typedef void (*ScimitarTokenCallback)(const char *text, short len, void *ctx);
 typedef void (*ScimitarDoneCallback)(Boolean ok, const char *errMsg, void *ctx);
 
@@ -79,6 +70,9 @@ typedef struct {
     int           httpStatus;
     Boolean       sseDone;
     Boolean       gotAnyToken;
+    ScimitarUIState uiState;
+    uint32_t      thinkingChars;
+    uint32_t      streamChars;
 
     /* Partial UTF-8 carry across chunk boundaries */
     uint8_t       utf8Buf[4];
@@ -91,6 +85,7 @@ typedef struct {
     char            curReply[SCIM_MAX_MSG_LEN];
     short           curReplyLen;
 
+    ScimitarStateCallback onState;
     ScimitarTokenCallback onToken;
     ScimitarDoneCallback  onDone;
     void                 *cbCtx;
@@ -98,6 +93,7 @@ typedef struct {
 
 Boolean Scimitar_ParseIPv4(const char *str, ip_addr *outIP);
 void    Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
+                      ScimitarStateCallback onState,
                       ScimitarTokenCallback onToken,
                       ScimitarDoneCallback onDone, void *ctx);
 void    Scimitar_ClearHistory(ScimitarClient *c);

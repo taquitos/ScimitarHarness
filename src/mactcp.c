@@ -47,49 +47,60 @@ static Boolean EnsureIPP(ScimitarClient *c, char *errOut, short errOutSize)
     return true;
 }
 
-static void ReleaseStream(ScimitarClient *c, Boolean abortFirst)
+static void ResetStreamConn(ScimitarClient *c, Boolean abortOnly)
 {
     TCPiopb ctl;
 
     if (!c->stream) {
-        if (c->streamBuf) {
-            DisposePtr(c->streamBuf);
-            c->streamBuf = NULL;
-        }
         c->state = SCIM_IDLE;
         return;
     }
 
-    if (abortFirst) {
+    if (!abortOnly) {
         memset(&ctl, 0, sizeof(ctl));
         ctl.ioCRefNum = c->ippRefNum;
-        ctl.csCode = kTCPAbort;
+        ctl.csCode = TCPClose;
         ctl.tcpStream = c->stream;
-        PBControlSync((ParmBlkPtr)&ctl);
-        {
-            unsigned long deadline = TickCount() + 60;
-            while (c->pb.ioResult == kTCPInProgress && TickCount() < deadline) {
-                /* Wait briefly for pending async completion */
-            }
-        }
-    } else {
-        memset(&ctl, 0, sizeof(ctl));
-        ctl.ioCRefNum = c->ippRefNum;
-        ctl.csCode = kTCPClose;
-        ctl.tcpStream = c->stream;
-        ctl.csParam.close.ulpTimeoutValue = 5;
+        ctl.csParam.close.ulpTimeoutValue = 2;
         ctl.csParam.close.ulpTimeoutAction = 1;
         ctl.csParam.close.validityFlags = (int8_t)0xC0;
         PBControlSync((ParmBlkPtr)&ctl);
     }
 
+    /*
+     * Always TCPAbort after closing so Open Transport's MacTCP compatibility
+     * layer immediately resets the stream back to CLOSED for reuse without
+     * accumulating TIME_WAIT / half-open endpoints (-23009).
+     */
     memset(&ctl, 0, sizeof(ctl));
     ctl.ioCRefNum = c->ippRefNum;
-    ctl.csCode = kTCPRelease;
+    ctl.csCode = TCPAbort;
     ctl.tcpStream = c->stream;
     PBControlSync((ParmBlkPtr)&ctl);
 
-    c->stream = 0;
+    {
+        unsigned long deadline = TickCount() + 60;
+        while (c->pb.ioResult == inProgress && TickCount() < deadline) {
+            /* Wait briefly for any pending async PB to finish */
+        }
+    }
+
+    c->state = SCIM_IDLE;
+}
+
+static void DestroyStream(ScimitarClient *c)
+{
+    TCPiopb ctl;
+
+    if (c->stream) {
+        ResetStreamConn(c, true);
+        memset(&ctl, 0, sizeof(ctl));
+        ctl.ioCRefNum = c->ippRefNum;
+        ctl.csCode = TCPRelease;
+        ctl.tcpStream = c->stream;
+        PBControlSync((ParmBlkPtr)&ctl);
+        c->stream = 0;
+    }
     if (c->streamBuf) {
         DisposePtr(c->streamBuf);
         c->streamBuf = NULL;
@@ -344,11 +355,20 @@ static const char *FindJSONKey(const char *start, const char *key)
     return NULL;
 }
 
+static void NotifyState(ScimitarClient *c, ScimitarUIState st, uint32_t metric)
+{
+    c->uiState = st;
+    if (c->onState) {
+        c->onState(st, metric, c->cbCtx);
+    }
+}
+
 static void HandleSSELine(ScimitarClient *c, const char *line)
 {
     const char *p = line;
     const char *delta;
     const char *content;
+    const char *reasoning;
     char decoded[1024];
     short dlen = 0;
 
@@ -362,6 +382,26 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
 
     delta = FindJSONKey(p, "delta");
     if (!delta || *delta != '{') return;
+
+    /* Detect reasoning / thinking tokens before or alongside content */
+    reasoning = FindJSONKey(delta + 1, "reasoning_content");
+    if (!reasoning || *reasoning != '"') {
+        reasoning = FindJSONKey(delta + 1, "reasoning");
+    }
+    if (reasoning && *reasoning == '"' && reasoning[1] != '"') {
+        const char *rp = reasoning + 1;
+        uint32_t rlen = 0;
+        while (*rp && *rp != '"') {
+            if (*rp == '\\' && rp[1]) { rp += 2; rlen++; }
+            else { rp++; rlen++; }
+        }
+        if (rlen > 0) {
+            c->thinkingChars += rlen;
+            if (!c->gotAnyToken) {
+                NotifyState(c, SCIM_UI_THINKING, c->thinkingChars);
+            }
+        }
+    }
 
     content = FindJSONKey(delta + 1, "content");
     if (!content || *content != '"') return;
@@ -406,6 +446,8 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
     if (dlen > 0) {
         short copyLen = dlen;
         c->gotAnyToken = true;
+        c->streamChars += (uint32_t)dlen;
+        NotifyState(c, SCIM_UI_STREAMING, c->streamChars);
         if (c->curReplyLen + copyLen >= (short)sizeof(c->curReply) - 1) {
             copyLen = (short)(sizeof(c->curReply) - 1 - c->curReplyLen);
         }
@@ -463,14 +505,14 @@ static void IssueNextSendChunk(ScimitarClient *c)
 
     memset(&c->pb, 0, sizeof(c->pb));
     c->pb.ioCRefNum = c->ippRefNum;
-    c->pb.csCode = kTCPSend;
+    c->pb.csCode = TCPSend;
     c->pb.tcpStream = c->stream;
     c->pb.csParam.send.ulpTimeoutValue = 20;
     c->pb.csParam.send.ulpTimeoutAction = 1;
     c->pb.csParam.send.validityFlags = (int8_t)0xC0;
     c->pb.csParam.send.pushFlag = true;
     c->pb.csParam.send.wdsPtr = (Ptr)c->wds;
-    c->pb.ioResult = kTCPInProgress;
+    c->pb.ioResult = inProgress;
 
     c->state = SCIM_SENDING;
     PBControlAsync((ParmBlkPtr)&c->pb);
@@ -480,12 +522,12 @@ static void IssueNextRecv(ScimitarClient *c)
 {
     memset(&c->pb, 0, sizeof(c->pb));
     c->pb.ioCRefNum = c->ippRefNum;
-    c->pb.csCode = kTCPRcv;
+    c->pb.csCode = TCPRcv;
     c->pb.tcpStream = c->stream;
     c->pb.csParam.receive.commandTimeoutValue = 30;
     c->pb.csParam.receive.rcvBuff = c->rxChunk;
     c->pb.csParam.receive.rcvBuffLen = SCIM_RX_CHUNK_SIZE;
-    c->pb.ioResult = kTCPInProgress;
+    c->pb.ioResult = inProgress;
     PBControlAsync((ParmBlkPtr)&c->pb);
 }
 
@@ -497,18 +539,22 @@ static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
     if (ok && c->curReplyLen > 0) {
         PushHistory(c, "assistant", c->curReply);
     }
-    ReleaseStream(c, !ok);
+    ResetStreamConn(c, !ok);
+    NotifyState(c, ok ? SCIM_UI_READY : SCIM_UI_ERROR, c->streamChars);
     if (c->onDone) {
         c->onDone(ok, errMsg, c->cbCtx);
     }
 }
 
 void Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
+                   ScimitarStateCallback onState,
                    ScimitarTokenCallback onToken,
                    ScimitarDoneCallback onDone, void *ctx)
 {
     memset(c, 0, sizeof(*c));
     c->prefs = *prefs;
+    c->uiState = SCIM_UI_READY;
+    c->onState = onState;
     c->onToken = onToken;
     c->onDone = onDone;
     c->cbCtx = ctx;
@@ -547,25 +593,30 @@ Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
         return false;
     }
 
-    c->streamBuf = NewPtr(SCIM_STREAM_BUF_SIZE);
-    if (!c->streamBuf) {
-        if (errOut) snprintf(errOut, errOutSize, "Out of memory for TCP buffer.");
-        return false;
-    }
+    /* Reuse one MacTCP stream across turns so Open Transport never runs out of streams */
+    if (!c->stream) {
+        if (!c->streamBuf) {
+            c->streamBuf = NewPtr(SCIM_STREAM_BUF_SIZE);
+            if (!c->streamBuf) {
+                if (errOut) snprintf(errOut, errOutSize, "Out of memory for TCP buffer.");
+                return false;
+            }
+        }
 
-    memset(&createPB, 0, sizeof(createPB));
-    createPB.ioCRefNum = c->ippRefNum;
-    createPB.csCode = kTCPCreate;
-    createPB.csParam.create.rcvBuff = c->streamBuf;
-    createPB.csParam.create.rcvBuffLen = SCIM_STREAM_BUF_SIZE;
-    err = PBControlSync((ParmBlkPtr)&createPB);
-    if (err != noErr) {
-        DisposePtr(c->streamBuf);
-        c->streamBuf = NULL;
-        if (errOut) snprintf(errOut, errOutSize, "TCPCreate failed (%d).", (int)err);
-        return false;
+        memset(&createPB, 0, sizeof(createPB));
+        createPB.ioCRefNum = c->ippRefNum;
+        createPB.csCode = TCPCreate;
+        createPB.csParam.create.rcvBuff = c->streamBuf;
+        createPB.csParam.create.rcvBuffLen = SCIM_STREAM_BUF_SIZE;
+        err = PBControlSync((ParmBlkPtr)&createPB);
+        if (err != noErr) {
+            DisposePtr(c->streamBuf);
+            c->streamBuf = NULL;
+            if (errOut) snprintf(errOut, errOutSize, "TCPCreate failed (%d).", (int)err);
+            return false;
+        }
+        c->stream = createPB.tcpStream;
     }
-    c->stream = createPB.tcpStream;
 
     c->reqSent = 0;
     c->chunkLen = 0;
@@ -575,6 +626,8 @@ Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
     c->httpStatus = 0;
     c->sseDone = false;
     c->gotAnyToken = false;
+    c->thinkingChars = 0;
+    c->streamChars = 0;
     c->utf8Len = 0;
     c->utf8Need = 0;
     c->curReplyLen = 0;
@@ -582,16 +635,17 @@ Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
 
     memset(&c->pb, 0, sizeof(c->pb));
     c->pb.ioCRefNum = c->ippRefNum;
-    c->pb.csCode = kTCPActiveOpen;
+    c->pb.csCode = TCPActiveOpen;
     c->pb.tcpStream = c->stream;
     c->pb.csParam.open.ulpTimeoutValue = 20;
     c->pb.csParam.open.ulpTimeoutAction = 1;
     c->pb.csParam.open.validityFlags = (int8_t)0xC0;
     c->pb.csParam.open.remoteHost = remoteIP;
     c->pb.csParam.open.remotePort = c->prefs.port;
-    c->pb.ioResult = kTCPInProgress;
+    c->pb.ioResult = inProgress;
 
     c->state = SCIM_CONNECTING;
+    NotifyState(c, SCIM_UI_CONNECTING, 0);
     PBControlAsync((ParmBlkPtr)&c->pb);
     return true;
 }
@@ -610,11 +664,14 @@ void Scimitar_Poll(ScimitarClient *c)
     }
 
     res = c->pb.ioResult;
-    if (res == kTCPInProgress) return;
+    if (res == inProgress) return;
 
     switch (c->state) {
     case SCIM_CONNECTING:
         if (res != noErr) {
+            if (res == invalidStreamPtr || res == connectionExists) {
+                DestroyStream(c);
+            }
             snprintf(msg, sizeof(msg), "Connect failed (%d) to %s:%u",
                      (int)res, c->prefs.host, (unsigned)c->prefs.port);
             FinishStream(c, false, msg);
@@ -623,6 +680,7 @@ void Scimitar_Poll(ScimitarClient *c)
         /* Brief settle protects optimistic NAT routers whose connect() is async */
         c->waitUntilTick = TickCount() + 15;
         c->state = SCIM_CONNECT_WAIT;
+        NotifyState(c, SCIM_UI_WORKING, 0);
         break;
 
     case SCIM_SENDING:
@@ -642,12 +700,12 @@ void Scimitar_Poll(ScimitarClient *c)
         break;
 
     case SCIM_RECEIVING:
-        if (res == noErr || res == kTCPConnectionClosing) {
+        if (res == noErr || res == connectionClosing) {
             short got = (short)c->pb.csParam.receive.rcvBuffLen;
             if (got > 0) {
                 FeedIncomingBytes(c, c->rxChunk, got);
             }
-            if (c->sseDone || res == kTCPConnectionClosing) {
+            if (c->sseDone || res == connectionClosing) {
                 if (c->httpStatus != 0 && c->httpStatus != 200) {
                     snprintf(msg, sizeof(msg), "HTTP error %d", c->httpStatus);
                     FinishStream(c, false, msg);
@@ -657,13 +715,13 @@ void Scimitar_Poll(ScimitarClient *c)
             } else {
                 IssueNextRecv(c);
             }
-        } else if (res == kTCPCommandTimeout) {
+        } else if (res == commandTimeout) {
             if (c->gotAnyToken) {
                 IssueNextRecv(c);
             } else {
                 FinishStream(c, false, "Timed out waiting for response.");
             }
-        } else if (res == kTCPConnectionTerminated) {
+        } else if (res == connectionTerminated) {
             if (c->gotAnyToken || c->sseDone) {
                 FinishStream(c, true, NULL);
             } else {
@@ -683,7 +741,8 @@ void Scimitar_Poll(ScimitarClient *c)
 void Scimitar_Abort(ScimitarClient *c)
 {
     if (c->state == SCIM_IDLE) return;
-    ReleaseStream(c, true);
+    ResetStreamConn(c, true);
+    NotifyState(c, SCIM_UI_READY, c->streamChars);
     if (c->onDone) {
         c->onDone(false, "Stopped.", c->cbCtx);
     }
@@ -691,7 +750,5 @@ void Scimitar_Abort(ScimitarClient *c)
 
 void Scimitar_Shutdown(ScimitarClient *c)
 {
-    if (c->state != SCIM_IDLE) {
-        ReleaseStream(c, true);
-    }
+    DestroyStream(c);
 }

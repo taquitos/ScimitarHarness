@@ -7,5 +7,6 @@ add_application(ScimitarHarness
     src/main.c
     src/mactcp.c
     src/prefs.c
+    src/chatview.c
     src/scimitar.r
 )

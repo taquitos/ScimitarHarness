@@ -1,0 +1,980 @@
+#include "chatview.h"
+
+#include <Fonts.h>
+#include <Memory.h>
+#include <stdio.h>
+#include <string.h>
+
+#define kFontGeneva     3
+#define kFontSystem     0
+
+#define kBubbleFontSize 10
+#define kLabelFontSize  9
+#define kLineHeight     14
+#define kLineAscent     10
+#define kPadX           10
+#define kPadY           6
+#define kMarginX        12
+#define kBubbleGap      10
+#define kLabelHeight    13
+#define kMaxTextWidth   352
+#define kPendingHeight  34
+#define kScrollUnit     4
+
+/* Classic Mac Color QuickDraw palette (16-bit RGB components) */
+static RGBColor MakeRGB(uint8_t r, uint8_t g, uint8_t b)
+{
+    RGBColor c;
+    c.red   = (uint16_t)((uint16_t)r * 257u);
+    c.green = (uint16_t)((uint16_t)g * 257u);
+    c.blue  = (uint16_t)((uint16_t)b * 257u);
+    return c;
+}
+
+static void SetForeRGB(uint8_t r, uint8_t g, uint8_t b)
+{
+    RGBColor c = MakeRGB(r, g, b);
+    RGBForeColor(&c);
+}
+
+static void SetBackRGB(uint8_t r, uint8_t g, uint8_t b)
+{
+    RGBColor c = MakeRGB(r, g, b);
+    RGBBackColor(&c);
+}
+
+static void ResetColors(void)
+{
+    SetForeRGB(0, 0, 0);
+    SetBackRGB(255, 255, 255);
+}
+
+/* Measure wrapped lines for a bubble using Geneva 10pt in current GrafPort */
+static void LayoutBubble(ChatBubble *b)
+{
+    short pos = 0;
+    short maxLineW = 0;
+    short maxW = (b->role == CHAT_ROLE_SYSTEM) ? 460 : kMaxTextWidth;
+
+    TextFont(kFontGeneva);
+    TextSize(kBubbleFontSize);
+    TextFace(0);
+
+    b->lineCount = 0;
+
+    if (b->textLen == 0) {
+        b->lines[0].offset = 0;
+        b->lines[0].len = 0;
+        b->lines[0].widthPx = 0;
+        b->lineCount = 1;
+        b->bubbleW = 48;
+        b->bubbleH = kLineHeight + kPadY * 2;
+        b->layoutDirty = false;
+        return;
+    }
+
+    while (pos < b->textLen && b->lineCount < CHAT_MAX_LINES) {
+        short lineStart = pos;
+        short lastSpace = -1;
+        short lastSpaceW = 0;
+        short curLen = 0;
+        short curW = 0;
+        Boolean hitCR = false;
+
+        while (pos < b->textLen) {
+            char ch = b->text[pos];
+            short cw;
+            if (ch == '\r' || ch == '\n') {
+                pos++;
+                hitCR = true;
+                break;
+            }
+            cw = TextWidth((Ptr)b->text, lineStart, (short)(curLen + 1));
+            if (cw > maxW && curLen > 0) {
+                if (lastSpace > lineStart) {
+                    curLen = (short)(lastSpace - lineStart);
+                    curW = lastSpaceW;
+                    pos = (short)(lastSpace + 1);
+                }
+                break;
+            }
+            if (ch == ' ') {
+                lastSpace = pos;
+                lastSpaceW = curW;
+            }
+            curLen++;
+            curW = cw;
+            pos++;
+        }
+
+        /* Trim trailing space on wrapped line */
+        while (curLen > 0 && b->text[lineStart + curLen - 1] == ' ' && !hitCR) {
+            curLen--;
+            curW = TextWidth((Ptr)b->text, lineStart, curLen);
+        }
+
+        b->lines[b->lineCount].offset = lineStart;
+        b->lines[b->lineCount].len = curLen;
+        b->lines[b->lineCount].widthPx = curW;
+        if (curW > maxLineW) maxLineW = curW;
+        b->lineCount++;
+
+        /* If text ended right on a CR, add an empty trailing line only while streaming */
+        if (hitCR && pos == b->textLen && b->lineCount < CHAT_MAX_LINES) {
+            b->lines[b->lineCount].offset = pos;
+            b->lines[b->lineCount].len = 0;
+            b->lines[b->lineCount].widthPx = 0;
+            b->lineCount++;
+        }
+    }
+
+    if (b->lineCount == 0) {
+        b->lineCount = 1;
+        b->lines[0].offset = 0;
+        b->lines[0].len = 0;
+        b->lines[0].widthPx = 0;
+    }
+
+    b->bubbleW = (short)(maxLineW + kPadX * 2);
+    if (b->bubbleW < 48) b->bubbleW = 48;
+    b->bubbleH = (short)(b->lineCount * kLineHeight + kPadY * 2);
+    b->layoutDirty = false;
+}
+
+static Boolean ShowPendingBubble(const ChatView *cv)
+{
+    if (cv->uiState != SCIM_UI_CONNECTING &&
+        cv->uiState != SCIM_UI_WORKING &&
+        cv->uiState != SCIM_UI_THINKING) {
+        return false;
+    }
+    if (cv->activeAssistantIdx >= 0 &&
+        cv->bubbles[cv->activeAssistantIdx].textLen > 0) {
+        return false;
+    }
+    return true;
+}
+
+static void ReflowAll(ChatView *cv)
+{
+    GrafPtr savePort;
+    int32_t y = 10;
+    short i;
+
+    GetPort(&savePort);
+    SetPort(cv->window);
+
+    for (i = 0; i < cv->bubbleCount; i++) {
+        ChatBubble *b = &cv->bubbles[i];
+        /* Hide empty active assistant placeholder while pending animation bubble shows */
+        if (i == cv->activeAssistantIdx && b->textLen == 0 && ShowPendingBubble(cv)) {
+            b->topY = (short)y;
+            continue;
+        }
+        if (b->layoutDirty) {
+            LayoutBubble(b);
+        }
+        if (b->role == CHAT_ROLE_USER || b->role == CHAT_ROLE_ASSISTANT) {
+            y += kLabelHeight;
+        }
+        b->topY = (short)y;
+        y += b->bubbleH + kBubbleGap;
+    }
+
+    if (ShowPendingBubble(cv)) {
+        y += kLabelHeight + kPendingHeight + kBubbleGap;
+    }
+
+    cv->totalHeight = y + 6;
+    SetPort(savePort);
+}
+
+static int32_t MaxScrollY(const ChatView *cv)
+{
+    int32_t viewH = (int32_t)(cv->viewRect.bottom - cv->viewRect.top);
+    int32_t m = cv->totalHeight - viewH;
+    return (m > 0) ? m : 0;
+}
+
+static void SyncScrollBar(ChatView *cv)
+{
+    int32_t maxY, maxSteps, curSteps;
+    GrafPtr savePort;
+    if (!cv->scrollBar) return;
+    maxY = MaxScrollY(cv);
+    if (cv->scrollY > maxY) cv->scrollY = maxY;
+    if (cv->scrollY < 0) cv->scrollY = 0;
+
+    maxSteps = (maxY + kScrollUnit - 1) / kScrollUnit;
+    if (maxSteps > 32000) maxSteps = 32000;
+    curSteps = (cv->scrollY + kScrollUnit - 1) / kScrollUnit;
+    if (curSteps > maxSteps) curSteps = maxSteps;
+
+    GetPort(&savePort);
+    SetPort(cv->window);
+    SetControlMinimum(cv->scrollBar, 0);
+    SetControlMaximum(cv->scrollBar, (short)maxSteps);
+    SetControlValue(cv->scrollBar, (short)curSteps);
+    Draw1Control(cv->scrollBar);
+    SetPort(savePort);
+}
+
+/* Draw classic rounded chat bubble with subtle corner tail */
+static void DrawBubbleBox(const Rect *r, Boolean isRight,
+                          uint8_t fr, uint8_t fg, uint8_t fb,
+                          uint8_t br, uint8_t bg, uint8_t bb)
+{
+    Rect tail;
+
+    /* Subtle 1px drop shadow */
+    {
+        Rect sh = *r;
+        OffsetRect(&sh, 1, 1);
+        SetForeRGB(218, 222, 230);
+        PaintRoundRect(&sh, 14, 14);
+    }
+
+    /* Main bubble fill */
+    SetForeRGB(fr, fg, fb);
+    PaintRoundRect(r, 14, 14);
+
+    /* Small corner tail notch at bottom-right (user) or bottom-left (assistant) */
+    if (isRight) {
+        SetRect(&tail, (short)(r->right - 7), (short)(r->bottom - 7), r->right, r->bottom);
+    } else {
+        SetRect(&tail, r->left, (short)(r->bottom - 7), (short)(r->left + 7), r->bottom);
+    }
+    PaintRect(&tail);
+
+    /* Crisp border */
+    SetForeRGB(br, bg, bb);
+    PenSize(1, 1);
+    FrameRoundRect(r, 14, 14);
+    /* Square off the tail corner edge cleanly */
+    if (isRight) {
+        MoveTo((short)(r->right - 1), (short)(r->bottom - 7));
+        LineTo((short)(r->right - 1), (short)(r->bottom - 1));
+        LineTo((short)(r->right - 7), (short)(r->bottom - 1));
+    } else {
+        MoveTo(r->left, (short)(r->bottom - 7));
+        LineTo(r->left, (short)(r->bottom - 1));
+        LineTo((short)(r->left + 7), (short)(r->bottom - 1));
+    }
+}
+
+/* Draw animated barber-pole pill (classic Mac indeterminate progress bar) */
+static void DrawBarberPole(const Rect *r, uint16_t phase,
+                           uint8_t bgR, uint8_t bgG, uint8_t bgB,
+                           uint8_t stR, uint8_t stG, uint8_t stB)
+{
+    RgnHandle oldClip = NewRgn();
+    Rect inner = *r;
+    short x, h, offset;
+
+    GetClip(oldClip);
+    InsetRect(&inner, 1, 1);
+    ClipRect(&inner);
+
+    SetForeRGB(bgR, bgG, bgB);
+    PaintRect(&inner);
+
+    SetForeRGB(stR, stG, stB);
+    h = (short)(inner.bottom - inner.top);
+    offset = (short)((phase * 2) % 10);
+    PenSize(3, 1);
+    for (x = (short)(inner.left - h - 10 + offset); x < inner.right + h + 10; x += 10) {
+        MoveTo(x, inner.bottom);
+        LineTo((short)(x + h), inner.top);
+    }
+    PenNormal();
+
+    SetClip(oldClip);
+    DisposeRgn(oldClip);
+
+    SetForeRGB(80, 100, 130);
+    FrameRoundRect(r, 6, 6);
+}
+
+/* Draw animated 4-point thinking sparkle centered at (cx, cy) */
+static void DrawSparkle(short cx, short cy, uint16_t frame)
+{
+    static const short kArm[8] = { 3, 4, 5, 6, 5, 4, 3, 4 };
+    short arm = kArm[frame & 7];
+    Rect dot;
+
+    /* Warm golden glow center */
+    SetForeRGB(245, 195, 66);
+    SetRect(&dot, (short)(cx - 2), (short)(cy - 2), (short)(cx + 3), (short)(cy + 3));
+    PaintOval(&dot);
+
+    /* Crisp pulsing cross rays */
+    SetForeRGB(204, 130, 0);
+    MoveTo((short)(cx - arm), cy); LineTo((short)(cx + arm), cy);
+    MoveTo(cx, (short)(cy - arm)); LineTo(cx, (short)(cy + arm));
+
+    /* Diagonal mini-rays on peak frames */
+    if ((frame & 7) >= 2 && (frame & 7) <= 4) {
+        short d = (short)(arm - 2);
+        MoveTo((short)(cx - d), (short)(cy - d)); LineTo((short)(cx + d), (short)(cy + d));
+        MoveTo((short)(cx - d), (short)(cy + d)); LineTo((short)(cx + d), (short)(cy - d));
+    }
+
+    /* Orbiting satellite spark */
+    {
+        static const short ox[8] = {  6,  4,  0, -4, -6, -4,  0,  4 };
+        static const short oy[8] = {  0,  4,  6,  4,  0, -4, -6, -4 };
+        short sx = (short)(cx + ox[frame & 7]);
+        short sy = (short)(cy + oy[frame & 7]);
+        SetForeRGB(230, 150, 20);
+        SetRect(&dot, (short)(sx - 1), (short)(sy - 1), (short)(sx + 2), (short)(sy + 2));
+        PaintOval(&dot);
+    }
+}
+
+/* Draw in-chat left-side animated pending bubble (Connecting / Working / Thinking) */
+static void DrawPendingBubble(const ChatView *cv, short localTopY)
+{
+    Rect bRect;
+    short labelY = (short)(localTopY - 3);
+    char label[48];
+    unsigned char pstr[64];
+    short bx = kMarginX;
+    short bw = 152;
+    short bh = kPendingHeight;
+
+    /* Sender caption */
+    TextFont(kFontGeneva);
+    TextSize(kLabelFontSize);
+    TextFace(0);
+    SetForeRGB(108, 118, 132);
+    MoveTo((short)(bx + 4), labelY);
+    if (cv->uiState == SCIM_UI_THINKING) {
+        DrawString("\pAssistant (thinking)");
+        bw = 186;
+    } else {
+        DrawString("\pAssistant");
+    }
+
+    SetRect(&bRect, bx, localTopY, (short)(bx + bw), (short)(localTopY + bh));
+
+    if (cv->uiState == SCIM_UI_THINKING) {
+        DrawBubbleBox(&bRect, false, 255, 247, 224, 204, 146, 30);
+        DrawSparkle((short)(bRect.left + 18), (short)(bRect.top + bh / 2), cv->animFrame);
+
+        if (cv->uiMetric > 0) {
+            snprintf(label, sizeof(label), "Thinking%.*s (%lu)",
+                     (int)((cv->animFrame / 2) % 4), "...", (unsigned long)cv->uiMetric);
+        } else {
+            snprintf(label, sizeof(label), "Thinking%.*s",
+                     (int)((cv->animFrame / 2) % 4), "...");
+        }
+        TextFont(kFontGeneva);
+        TextSize(kBubbleFontSize);
+        SetForeRGB(130, 82, 0);
+        MoveTo((short)(bRect.left + 34), (short)(bRect.top + 21));
+        {
+            size_t n = strlen(label);
+            if (n > 60) n = 60;
+            pstr[0] = (unsigned char)n;
+            memcpy(pstr + 1, label, n);
+            DrawString(pstr);
+        }
+    } else if (cv->uiState == SCIM_UI_WORKING) {
+        Rect pole;
+        DrawBubbleBox(&bRect, false, 232, 236, 244, 148, 158, 176);
+
+        SetRect(&pole, (short)(bRect.left + 12), (short)(bRect.top + 12),
+                (short)(bRect.left + 58), (short)(bRect.top + 22));
+        DrawBarberPole(&pole, cv->animFrame, 214, 228, 248, 43, 108, 176);
+
+        snprintf(label, sizeof(label), "Working%.*s",
+                 (int)((cv->animFrame / 2) % 4), "...");
+        TextFont(kFontGeneva);
+        TextSize(kBubbleFontSize);
+        SetForeRGB(52, 64, 84);
+        MoveTo((short)(bRect.left + 66), (short)(bRect.top + 21));
+        {
+            size_t n = strlen(label);
+            pstr[0] = (unsigned char)n;
+            memcpy(pstr + 1, label, n);
+            DrawString(pstr);
+        }
+    } else {
+        /* Connecting: 3 animated bouncing dots */
+        static const short kBounce[12] = { 0, -2, -4, -5, -4, -2, 0, 0, 0, 0, 0, 0 };
+        short d;
+        DrawBubbleBox(&bRect, false, 232, 236, 244, 148, 158, 176);
+
+        for (d = 0; d < 3; d++) {
+            short idx = (short)((cv->animFrame + d * 3) % 12);
+            short dy = kBounce[idx];
+            short cx = (short)(bRect.left + 18 + d * 12);
+            short cy = (short)(bRect.top + 18 + dy);
+            Rect dot;
+            if (dy < -2) {
+                SetForeRGB(43, 108, 176);
+            } else {
+                SetForeRGB(120, 144, 178);
+            }
+            SetRect(&dot, (short)(cx - 3), (short)(cy - 3), (short)(cx + 4), (short)(cy + 4));
+            PaintOval(&dot);
+        }
+
+        snprintf(label, sizeof(label), "Connecting%.*s",
+                 (int)((cv->animFrame / 2) % 4), "...");
+        TextFont(kFontGeneva);
+        TextSize(kBubbleFontSize);
+        SetForeRGB(52, 64, 84);
+        MoveTo((short)(bRect.left + 54), (short)(bRect.top + 21));
+        {
+            size_t n = strlen(label);
+            pstr[0] = (unsigned char)n;
+            memcpy(pstr + 1, label, n);
+            DrawString(pstr);
+        }
+    }
+}
+
+static void RenderChatContents(ChatView *cv, short viewW, short viewH)
+{
+    Rect bgRect;
+    short i;
+    int32_t nextY = 10;
+
+    SetRect(&bgRect, 0, 0, viewW, viewH);
+    SetForeRGB(246, 247, 250);
+    PaintRect(&bgRect);
+
+    for (i = 0; i < cv->bubbleCount; i++) {
+        ChatBubble *b = &cv->bubbles[i];
+        short localTop;
+        Rect bRect;
+        short li;
+
+        if (i == cv->activeAssistantIdx && b->textLen == 0 && ShowPendingBubble(cv)) {
+            continue;
+        }
+
+        localTop = (short)(b->topY - cv->scrollY);
+        nextY = b->topY + b->bubbleH + kBubbleGap;
+
+        /* Skip completely offscreen bubbles */
+        if (localTop + b->bubbleH < -kLabelHeight || localTop > viewH + 20) {
+            continue;
+        }
+
+        if (b->role == CHAT_ROLE_SYSTEM) {
+            short bx = (short)((viewW - b->bubbleW) / 2);
+            if (bx < 8) bx = 8;
+            SetRect(&bRect, bx, localTop, (short)(bx + b->bubbleW), (short)(localTop + b->bubbleH));
+            SetForeRGB(234, 237, 242);
+            PaintRoundRect(&bRect, 12, 12);
+            SetForeRGB(196, 202, 214);
+            FrameRoundRect(&bRect, 12, 12);
+
+            TextFont(kFontGeneva);
+            TextSize(kBubbleFontSize);
+            TextFace(0);
+            SetForeRGB(88, 96, 112);
+            for (li = 0; li < b->lineCount; li++) {
+                short tx = (short)(bRect.left + (b->bubbleW - b->lines[li].widthPx) / 2);
+                short ty = (short)(bRect.top + kPadY + li * kLineHeight + kLineAscent);
+                MoveTo(tx, ty);
+                if (b->lines[li].len > 0) {
+                    DrawText((Ptr)b->text, b->lines[li].offset, b->lines[li].len);
+                }
+            }
+        } else if (b->role == CHAT_ROLE_USER) {
+            short bx = (short)(viewW - kMarginX - b->bubbleW);
+            short youW;
+            if (bx < kMarginX) bx = kMarginX;
+            SetRect(&bRect, bx, localTop, (short)(bx + b->bubbleW), (short)(localTop + b->bubbleH));
+
+            /* Right-aligned "You" caption */
+            TextFont(kFontGeneva);
+            TextSize(kLabelFontSize);
+            TextFace(0);
+            SetForeRGB(108, 118, 132);
+            youW = StringWidth("\pYou");
+            MoveTo((short)(bRect.right - youW - 4), (short)(localTop - 3));
+            DrawString("\pYou");
+
+            /* Classic Mac royal blue right-hand bubble with white text */
+            DrawBubbleBox(&bRect, true, 38, 102, 184, 24, 70, 134);
+
+            TextFont(kFontGeneva);
+            TextSize(kBubbleFontSize);
+            TextFace(0);
+            SetForeRGB(255, 255, 255);
+            for (li = 0; li < b->lineCount; li++) {
+                short tx = (short)(bRect.left + kPadX);
+                short ty = (short)(bRect.top + kPadY + li * kLineHeight + kLineAscent);
+                MoveTo(tx, ty);
+                if (b->lines[li].len > 0) {
+                    DrawText((Ptr)b->text, b->lines[li].offset, b->lines[li].len);
+                }
+            }
+        } else {
+            /* Assistant or Error bubble on the LEFT */
+            Boolean isErr = (b->role == CHAT_ROLE_ERROR);
+            short bx = kMarginX;
+            SetRect(&bRect, bx, localTop, (short)(bx + b->bubbleW), (short)(localTop + b->bubbleH));
+
+            if (!isErr) {
+                TextFont(kFontGeneva);
+                TextSize(kLabelFontSize);
+                TextFace(0);
+                SetForeRGB(108, 118, 132);
+                MoveTo((short)(bRect.left + 4), (short)(localTop - 3));
+                DrawString("\pAssistant");
+            }
+
+            if (isErr) {
+                DrawBubbleBox(&bRect, false, 255, 236, 236, 196, 60, 60);
+                SetForeRGB(150, 24, 24);
+            } else {
+                DrawBubbleBox(&bRect, false, 230, 234, 242, 148, 158, 176);
+                SetForeRGB(18, 22, 28);
+            }
+
+            TextFont(kFontGeneva);
+            TextSize(kBubbleFontSize);
+            TextFace(0);
+            for (li = 0; li < b->lineCount; li++) {
+                short tx = (short)(bRect.left + kPadX);
+                short ty = (short)(bRect.top + kPadY + li * kLineHeight + kLineAscent);
+                MoveTo(tx, ty);
+                if (b->lines[li].len > 0) {
+                    DrawText((Ptr)b->text, b->lines[li].offset, b->lines[li].len);
+                }
+            }
+
+            /* Blinking live streaming caret at the end of active assistant bubble */
+            if (i == cv->activeAssistantIdx && cv->uiState == SCIM_UI_STREAMING &&
+                ((cv->animFrame / 2) & 1) == 0 && b->lineCount > 0) {
+                short last = (short)(b->lineCount - 1);
+                short cx = (short)(bRect.left + kPadX + b->lines[last].widthPx + 2);
+                short cy = (short)(bRect.top + kPadY + last * kLineHeight + 1);
+                Rect caret;
+                if (cx + 3 < bRect.right - 2) {
+                    SetForeRGB(38, 102, 184);
+                    SetRect(&caret, cx, cy, (short)(cx + 3), (short)(cy + 11));
+                    PaintRect(&caret);
+                }
+            }
+        }
+    }
+
+    if (ShowPendingBubble(cv)) {
+        short pendTop = (short)(nextY + kLabelHeight - cv->scrollY);
+        if (pendTop + kPendingHeight >= -kLabelHeight && pendTop <= viewH + 20) {
+            DrawPendingBubble(cv, pendTop);
+        }
+    }
+
+    ResetColors();
+}
+
+static void RenderStatusContents(const ChatView *cv, short w, short h)
+{
+    Rect bg;
+    unsigned char pstr[164];
+    short cy = (short)(h / 2);
+
+    SetRect(&bg, 0, 0, w, h);
+    SetForeRGB(255, 255, 255);
+    PaintRect(&bg);
+
+    switch (cv->uiState) {
+    case SCIM_UI_READY: {
+        /* Gentle breathing green status dot */
+        Boolean bright = ((cv->animFrame / 5) & 1) != 0;
+        Rect halo, dot;
+        SetRect(&halo, 3, (short)(cy - 5), 13, (short)(cy + 5));
+        SetForeRGB(bright ? 196 : 224, bright ? 242 : 246, bright ? 210 : 230);
+        PaintOval(&halo);
+
+        SetRect(&dot, 5, (short)(cy - 3), 11, (short)(cy + 3));
+        SetForeRGB(bright ? 42 : 56, bright ? 168 : 138, bright ? 92 : 84);
+        PaintOval(&dot);
+        break;
+    }
+
+    case SCIM_UI_CONNECTING: {
+        /* 8-dot circular radar spinner */
+        static const short dx[8] = {  5,  4,  0, -4, -5, -4,  0,  4 };
+        static const short dy[8] = {  0,  4,  5,  4,  0, -4, -5, -4 };
+        short k;
+        short head = (short)(cv->animFrame & 7);
+        for (k = 0; k < 8; k++) {
+            short dist = (short)((head - k + 8) & 7);
+            short px = (short)(10 + dx[k]);
+            short py = (short)(cy + dy[k]);
+            Rect d;
+            if (dist == 0)      SetForeRGB(32, 96, 184);
+            else if (dist == 1) SetForeRGB(76, 136, 206);
+            else if (dist == 2) SetForeRGB(134, 174, 224);
+            else                SetForeRGB(206, 214, 226);
+            SetRect(&d, (short)(px - 1), (short)(py - 1), (short)(px + 2), (short)(py + 2));
+            PaintOval(&d);
+        }
+        break;
+    }
+
+    case SCIM_UI_WORKING: {
+        /* Classic Mac barber-pole progress capsule */
+        Rect pole;
+        SetRect(&pole, 2, (short)(cy - 5), 38, (short)(cy + 5));
+        DrawBarberPole(&pole, cv->animFrame, 214, 228, 248, 38, 102, 184);
+        break;
+    }
+
+    case SCIM_UI_THINKING: {
+        /* Animated golden thought-sparkle */
+        DrawSparkle(12, cy, cv->animFrame);
+        break;
+    }
+
+    case SCIM_UI_STREAMING: {
+        /* Live 4-bar token-wave equalizer */
+        static const short kWave[8] = { 3, 6, 10, 12, 9, 5, 7, 11 };
+        short b;
+        for (b = 0; b < 4; b++) {
+            short bh = kWave[(cv->animFrame + b * 2) & 7];
+            short bx = (short)(3 + b * 7);
+            Rect bar;
+            SetRect(&bar, bx, (short)(cy + 6 - bh), (short)(bx + 4), (short)(cy + 6));
+            if (b & 1) SetForeRGB(24, 146, 160);
+            else       SetForeRGB(38, 102, 184);
+            PaintRect(&bar);
+        }
+        break;
+    }
+
+    case SCIM_UI_ERROR: {
+        Rect dot;
+        SetRect(&dot, 3, (short)(cy - 5), 13, (short)(cy + 5));
+        SetForeRGB(204, 48, 48);
+        PaintOval(&dot);
+        SetForeRGB(255, 255, 255);
+        MoveTo(8, (short)(cy - 3)); LineTo(8, (short)(cy + 1));
+        MoveTo(8, (short)(cy + 3)); LineTo(8, (short)(cy + 3));
+        break;
+    }
+    }
+
+    /* Status label */
+    TextFont(kFontGeneva);
+    TextSize(kLabelFontSize);
+    TextFace(0);
+    if (cv->uiState == SCIM_UI_ERROR) {
+        SetForeRGB(168, 28, 28);
+    } else if (cv->uiState == SCIM_UI_THINKING) {
+        SetForeRGB(140, 88, 0);
+    } else if (cv->uiState == SCIM_UI_STREAMING) {
+        SetForeRGB(22, 94, 134);
+    } else {
+        SetForeRGB(52, 60, 74);
+    }
+
+    {
+        short textX = (cv->uiState == SCIM_UI_WORKING) ? 44 :
+                      (cv->uiState == SCIM_UI_STREAMING) ? 34 : 22;
+        size_t n = strlen(cv->statusText);
+        if (n > 158) n = 158;
+        pstr[0] = (unsigned char)n;
+        memcpy(pstr + 1, cv->statusText, n);
+        MoveTo(textX, (short)(h - 4));
+        DrawString(pstr);
+    }
+
+    ResetColors();
+}
+
+void ChatView_Init(ChatView *cv, WindowPtr win, const Rect *frameRect,
+                   const Rect *statusRect, ControlHandle scrollBar)
+{
+    Rect gwRect;
+
+    memset(cv, 0, sizeof(*cv));
+    cv->window = win;
+    cv->frameRect = *frameRect;
+    cv->viewRect = *frameRect;
+    InsetRect(&cv->viewRect, 1, 1);
+    cv->statusRect = *statusRect;
+    cv->scrollBar = scrollBar;
+    cv->activeAssistantIdx = -1;
+    cv->uiState = SCIM_UI_READY;
+    cv->lastAnimTick = TickCount();
+
+    SetRect(&gwRect, 0, 0,
+            (short)(cv->viewRect.right - cv->viewRect.left),
+            (short)(cv->viewRect.bottom - cv->viewRect.top));
+    if (NewGWorld(&cv->offscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
+        cv->offscreen = NULL;
+    }
+
+    SetRect(&gwRect, 0, 0,
+            (short)(cv->statusRect.right - cv->statusRect.left),
+            (short)(cv->statusRect.bottom - cv->statusRect.top));
+    if (NewGWorld(&cv->statusOffscreen, 0, &gwRect, NULL, NULL, 0) != noErr) {
+        cv->statusOffscreen = NULL;
+    }
+}
+
+void ChatView_Dispose(ChatView *cv)
+{
+    if (cv->offscreen) {
+        DisposeGWorld(cv->offscreen);
+        cv->offscreen = NULL;
+    }
+    if (cv->statusOffscreen) {
+        DisposeGWorld(cv->statusOffscreen);
+        cv->statusOffscreen = NULL;
+    }
+}
+
+void ChatView_Clear(ChatView *cv)
+{
+    cv->bubbleCount = 0;
+    cv->activeAssistantIdx = -1;
+    cv->totalHeight = 0;
+    cv->scrollY = 0;
+    SyncScrollBar(cv);
+    ChatView_Draw(cv);
+}
+
+short ChatView_AddBubble(ChatView *cv, ChatRole role, const char *text)
+{
+    ChatBubble *b;
+    size_t len;
+
+    if (cv->bubbleCount >= CHAT_MAX_BUBBLES) {
+        memmove(&cv->bubbles[0], &cv->bubbles[1],
+                sizeof(ChatBubble) * (CHAT_MAX_BUBBLES - 1));
+        cv->bubbleCount = CHAT_MAX_BUBBLES - 1;
+        if (cv->activeAssistantIdx > 0) cv->activeAssistantIdx--;
+        else if (cv->activeAssistantIdx == 0) cv->activeAssistantIdx = -1;
+    }
+
+    b = &cv->bubbles[cv->bubbleCount++];
+    memset(b, 0, sizeof(*b));
+    b->role = role;
+    len = text ? strlen(text) : 0;
+    if (len >= CHAT_MAX_TEXT) len = CHAT_MAX_TEXT - 1;
+    if (len > 0) memcpy(b->text, text, len);
+    b->text[len] = '\0';
+    b->textLen = (short)len;
+    b->layoutDirty = true;
+
+    ReflowAll(cv);
+    ChatView_ScrollToBottom(cv);
+    return (short)(cv->bubbleCount - 1);
+}
+
+void ChatView_BeginAssistant(ChatView *cv)
+{
+    cv->activeAssistantIdx = ChatView_AddBubble(cv, CHAT_ROLE_ASSISTANT, "");
+}
+
+void ChatView_AppendAssistant(ChatView *cv, const char *text, short len)
+{
+    ChatBubble *b;
+    short room;
+
+    if (cv->activeAssistantIdx < 0 || cv->activeAssistantIdx >= cv->bubbleCount) {
+        ChatView_BeginAssistant(cv);
+    }
+    b = &cv->bubbles[cv->activeAssistantIdx];
+    room = (short)(CHAT_MAX_TEXT - 1 - b->textLen);
+    if (len > room) len = room;
+    if (len <= 0) return;
+
+    memcpy(b->text + b->textLen, text, (size_t)len);
+    b->textLen = (short)(b->textLen + len);
+    b->text[b->textLen] = '\0';
+    b->layoutDirty = true;
+
+    ReflowAll(cv);
+    ChatView_ScrollToBottom(cv);
+}
+
+void ChatView_EndAssistant(ChatView *cv, Boolean ok, const char *errMsg)
+{
+    if (cv->activeAssistantIdx >= 0 && cv->activeAssistantIdx < cv->bubbleCount) {
+        ChatBubble *b = &cv->bubbles[cv->activeAssistantIdx];
+        if (b->textLen == 0) {
+            /* Drop empty assistant placeholder */
+            cv->bubbleCount--;
+        }
+    }
+    cv->activeAssistantIdx = -1;
+
+    if (!ok && errMsg && errMsg[0]) {
+        ChatView_AddBubble(cv, CHAT_ROLE_ERROR, errMsg);
+    } else {
+        ReflowAll(cv);
+        ChatView_ScrollToBottom(cv);
+    }
+}
+
+void ChatView_SetState(ChatView *cv, ScimitarUIState st, uint32_t metric, const char *statusMsg)
+{
+    ScimitarUIState prevState = cv->uiState;
+    Boolean wasPending = ShowPendingBubble(cv);
+
+    cv->uiState = st;
+    cv->uiMetric = metric;
+    if (statusMsg) {
+        strncpy(cv->statusText, statusMsg, sizeof(cv->statusText) - 1);
+        cv->statusText[sizeof(cv->statusText) - 1] = '\0';
+    }
+    if (wasPending != ShowPendingBubble(cv) || prevState != st) {
+        ReflowAll(cv);
+        ChatView_ScrollToBottom(cv);
+    }
+    ChatView_DrawStatus(cv);
+}
+
+void ChatView_TickAnim(ChatView *cv)
+{
+    uint32_t now = TickCount();
+    uint32_t interval = (cv->uiState == SCIM_UI_READY || cv->uiState == SCIM_UI_ERROR) ? 18 : 6;
+
+    if (now - cv->lastAnimTick < interval) return;
+    cv->lastAnimTick = now;
+    cv->animFrame++;
+
+    ChatView_DrawStatus(cv);
+
+    /* Redraw chat pane only when an in-chat animation (pending bubble or live stream caret) is visible */
+    if (ShowPendingBubble(cv) || cv->uiState == SCIM_UI_STREAMING) {
+        ChatView_Draw(cv);
+    }
+}
+
+void ChatView_Draw(ChatView *cv)
+{
+    short w = (short)(cv->viewRect.right - cv->viewRect.left);
+    short h = (short)(cv->viewRect.bottom - cv->viewRect.top);
+    CGrafPtr savePort;
+    GDHandle saveDev;
+
+    if (!cv->window) return;
+    GetGWorld(&savePort, &saveDev);
+
+    if (cv->offscreen) {
+        PixMapHandle pm = GetGWorldPixMap(cv->offscreen);
+        Rect srcRect;
+        SetRect(&srcRect, 0, 0, w, h);
+
+        if (LockPixels(pm)) {
+            SetGWorld(cv->offscreen, NULL);
+            RenderChatContents(cv, w, h);
+
+            SetGWorld((CGrafPtr)cv->window, saveDev);
+            ResetColors();
+            CopyBits((BitMap *)*pm,
+                     &cv->window->portBits,
+                     &srcRect, &cv->viewRect, srcCopy, NULL);
+            UnlockPixels(pm);
+        }
+    } else {
+        /* Fallback direct draw */
+        SetGWorld((CGrafPtr)cv->window, saveDev);
+        RenderChatContents(cv, w, h);
+    }
+
+    /* Crisp frame around chat viewport */
+    SetGWorld((CGrafPtr)cv->window, saveDev);
+    ResetColors();
+    FrameRect(&cv->frameRect);
+
+    SetGWorld(savePort, saveDev);
+}
+
+void ChatView_DrawStatus(ChatView *cv)
+{
+    short w = (short)(cv->statusRect.right - cv->statusRect.left);
+    short h = (short)(cv->statusRect.bottom - cv->statusRect.top);
+    CGrafPtr savePort;
+    GDHandle saveDev;
+
+    if (!cv->window) return;
+    GetGWorld(&savePort, &saveDev);
+
+    if (cv->statusOffscreen) {
+        PixMapHandle pm = GetGWorldPixMap(cv->statusOffscreen);
+        Rect srcRect;
+        SetRect(&srcRect, 0, 0, w, h);
+
+        if (LockPixels(pm)) {
+            SetGWorld(cv->statusOffscreen, NULL);
+            RenderStatusContents(cv, w, h);
+
+            SetGWorld((CGrafPtr)cv->window, saveDev);
+            ResetColors();
+            CopyBits((BitMap *)*pm,
+                     &cv->window->portBits,
+                     &srcRect, &cv->statusRect, srcCopy, NULL);
+            UnlockPixels(pm);
+        }
+    } else {
+        SetGWorld((CGrafPtr)cv->window, saveDev);
+        RenderStatusContents(cv, w, h);
+    }
+
+    SetGWorld(savePort, saveDev);
+}
+
+void ChatView_ScrollTo(ChatView *cv, int32_t newY)
+{
+    int32_t maxY = MaxScrollY(cv);
+    if (newY < 0) newY = 0;
+    if (newY > maxY) newY = maxY;
+    cv->scrollY = newY;
+    SyncScrollBar(cv);
+    ChatView_Draw(cv);
+}
+
+void ChatView_ScrollBy(ChatView *cv, int32_t deltaY)
+{
+    ChatView_ScrollTo(cv, cv->scrollY + deltaY);
+}
+
+void ChatView_ScrollToBottom(ChatView *cv)
+{
+    ChatView_ScrollTo(cv, MaxScrollY(cv));
+}
+
+void ChatView_HandleScrollThumb(ChatView *cv)
+{
+    if (!cv->scrollBar) return;
+    ChatView_ScrollTo(cv, (int32_t)GetControlValue(cv->scrollBar) * kScrollUnit);
+}
+
+void ChatView_HandleScrollPart(ChatView *cv, short part)
+{
+    int32_t page = (int32_t)(cv->viewRect.bottom - cv->viewRect.top) - 24;
+    if (page < 28) page = 28;
+    switch (part) {
+    case inUpButton:   ChatView_ScrollBy(cv, -kLineHeight * 2); break;
+    case inDownButton: ChatView_ScrollBy(cv,  kLineHeight * 2); break;
+    case inPageUp:     ChatView_ScrollBy(cv, -page);            break;
+    case inPageDown:   ChatView_ScrollBy(cv,  page);            break;
+    default: break;
+    }
+}
+
+Boolean ChatView_CopyLastReply(const ChatView *cv)
+{
+    short i;
+    for (i = (short)(cv->bubbleCount - 1); i >= 0; i--) {
+        if (cv->bubbles[i].role == CHAT_ROLE_ASSISTANT && cv->bubbles[i].textLen > 0) {
+            ZeroScrap();
+            PutScrap(cv->bubbles[i].textLen, 'TEXT', (Ptr)cv->bubbles[i].text);
+            return true;
+        }
+    }
+    return false;
+}

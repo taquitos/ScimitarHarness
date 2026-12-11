@@ -112,7 +112,7 @@ resource 'DITL' (129) {
 
         /* 13-14: Optional Reasoning Effort */
         { 166, 16, 182, 118 },
-        StaticText { disabled, "Reasoning (opt):" };
+        StaticText { disabled, "Reasoning:" };
         { 164, 124, 182, 250 },
         EditText { enabled, "" };
 
@@ -172,6 +172,6 @@ resource 'SIZE' (-1) {
     reserved,
     reserved,
     reserved,
-    1024 * 1024,
-    512 * 1024
+    1536 * 1024,
+    1024 * 1024
 };

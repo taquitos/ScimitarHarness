@@ -1,0 +1,89 @@
+#ifndef SCIMITAR_CHATVIEW_H
+#define SCIMITAR_CHATVIEW_H
+
+#include <Types.h>
+#include <Quickdraw.h>
+#include <Windows.h>
+#include <stdint.h>
+
+#include "mactcp.h"
+
+typedef enum {
+    CHAT_ROLE_SYSTEM = 0,
+    CHAT_ROLE_USER,
+    CHAT_ROLE_ASSISTANT,
+    CHAT_ROLE_ERROR
+} ChatRole;
+
+#define CHAT_MAX_BUBBLES     28
+#define CHAT_MAX_TEXT        2048
+#define CHAT_MAX_LINES       64
+
+typedef struct {
+    short offset;
+    short len;
+    short widthPx;
+} ChatLine;
+
+typedef struct {
+    ChatRole role;
+    char     text[CHAT_MAX_TEXT];
+    short    textLen;
+    ChatLine lines[CHAT_MAX_LINES];
+    short    lineCount;
+    short    bubbleW;
+    short    bubbleH;
+    short    topY;      /* Y offset in virtual document */
+    Boolean  layoutDirty;
+} ChatBubble;
+
+typedef struct {
+    WindowPtr       window;
+    Rect            frameRect;
+    Rect            viewRect;
+    Rect            statusRect;
+    ControlHandle   scrollBar;
+
+    GWorldPtr       offscreen;
+    GWorldPtr       statusOffscreen;
+
+    short           bubbleCount;
+    short           activeAssistantIdx; /* -1 when none streaming */
+    int32_t         totalHeight;
+    int32_t         scrollY;
+
+    ScimitarUIState uiState;
+    uint32_t        uiMetric;
+    char            statusText[160];
+    uint16_t        animFrame;
+    uint32_t        lastAnimTick;
+
+    ChatBubble      bubbles[CHAT_MAX_BUBBLES];
+} ChatView;
+
+void    ChatView_Init(ChatView *cv, WindowPtr win, const Rect *frameRect,
+                      const Rect *statusRect, ControlHandle scrollBar);
+void    ChatView_Dispose(ChatView *cv);
+void    ChatView_Clear(ChatView *cv);
+
+short   ChatView_AddBubble(ChatView *cv, ChatRole role, const char *text);
+void    ChatView_BeginAssistant(ChatView *cv);
+void    ChatView_AppendAssistant(ChatView *cv, const char *text, short len);
+void    ChatView_EndAssistant(ChatView *cv, Boolean ok, const char *errMsg);
+
+void    ChatView_SetState(ChatView *cv, ScimitarUIState st, uint32_t metric, const char *statusMsg);
+void    ChatView_TickAnim(ChatView *cv);
+
+void    ChatView_Draw(ChatView *cv);
+void    ChatView_DrawStatus(ChatView *cv);
+
+void    ChatView_ScrollTo(ChatView *cv, int32_t newY);
+void    ChatView_ScrollBy(ChatView *cv, int32_t deltaY);
+void    ChatView_ScrollToBottom(ChatView *cv);
+void    ChatView_HandleScrollThumb(ChatView *cv);
+void    ChatView_HandleScrollPart(ChatView *cv, short part);
+
+/* Copy last assistant reply (or last bubble) to classic Mac clipboard */
+Boolean ChatView_CopyLastReply(const ChatView *cv);
+
+#endif /* SCIMITAR_CHATVIEW_H */

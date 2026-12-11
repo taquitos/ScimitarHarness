@@ -2,15 +2,23 @@
 
 A lightweight, native 68k classic Macintosh AI chat harness (System 7 / Mac OS 8.1) built with [Retro68](https://github.com/autc04/Retro68).
 
-ScimitarHarness talks over classic **MacTCP (`.IPP`)** to any OpenAI-compatible HTTP/1.0 Server-Sent Events (`text/event-stream`) endpoint (`POST /v1/chat/completions`) and streams text responses live into a scrollable Platinum QuickDraw / TextEdit window.
+ScimitarHarness talks over classic **MacTCP (`.IPP`)** to any OpenAI-compatible HTTP/1.0 Server-Sent Events (`text/event-stream`) endpoint (`POST /v1/chat/completions`) and streams responses live into a flicker-free, double-buffered Color QuickDraw chat bubble view.
 
 Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II) and designed to work on any 68k Mac or emulator with MacTCP or Open Transport TCP/IP.
 
 ## Features
 
-- **Native 68k async MacTCP client** (`PBControlAsync` on `.IPP`): UI stays responsive while connecting and streaming; press `⌘.` or click **Stop** to cancel mid-stream.
-- **Real-time SSE token streaming**: parses `data: {...}` `choices[0].delta.content` chunks incrementally, decoding JSON escapes and common UTF-8 punctuation cleanly into classic Mac text (`\r` line breaks, MacRoman/ASCII).
-- **Multi-turn conversation history**: keeps recent turns in memory; `File → Clear Chat` (`⌘K`) resets the thread.
+- **Color QuickDraw chat bubbles (`src/chatview.c`)**: double-buffered offscreen `GWorld` viewport with user messages in right-aligned cobalt-blue bubbles, LLM responses in left-aligned Platinum gray bubbles, centered system status pills, and soft-red error bubbles.
+- **Live state animations**:
+  - **Ready**: gently breathing green status orb.
+  - **Connecting**: rotating 8-dot radar spinner in the status bar + 3 bouncing dots in a pending left bubble.
+  - **Working**: classic Mac sliding blue barber-pole progress capsule in both the status bar and pending bubble while waiting for first tokens.
+  - **Thinking**: pulsing golden 4-point sparkle + warm cream `Assistant (thinking)` bubble with live character counter whenever reasoning models emit `delta.reasoning_content` or `delta.reasoning`.
+  - **Streaming**: 4-bar live token equalizer wave in the status bar + blinking blue caret at the tip of the growing assistant bubble.
+  - **Error**: crisp red `!` badge + soft-red error bubble.
+- **Native 68k async MacTCP client** (`PBControlAsync` on `.IPP`): reuses a single MacTCP stream cleanly across turns (`TCPClose` + `TCPAbort` between turns, `TCPRelease` on quit); UI stays responsive while connecting and streaming; press `⌘.` or click **Stop** to cancel mid-stream.
+- **Real-time SSE token streaming**: parses `data: {...}` `choices[0].delta.content` and `delta.reasoning_content` / `delta.reasoning` chunks incrementally, decoding JSON escapes and common UTF-8 punctuation cleanly into classic Mac text (`\r` line breaks, MacRoman/ASCII).
+- **Multi-turn conversation history**: keeps recent turns in memory; `Edit → Copy` (`⌘C`) copies selected input or the latest assistant reply, and `File → Clear Chat` (`⌘K`) resets the thread.
 - **Fully configurable & persistent preferences**: saved as plain text in `System Folder:Preferences:ScimitarHarness Prefs` and editable either inside Mac OS (`File → Settings...` / `⌘,` and `File → System Prompt...` / `⌘P`) or directly in SimpleText:
   - Host IPv4 address & TCP port
   - Endpoint path (default `/v1/chat/completions`)
@@ -108,7 +116,8 @@ system_prompt=You are a helpful assistant running inside a classic Macintosh app
 
 - **Classic 68k MacTCP (`.IPP`)**: Uses `OpenDriver("\p.IPP")` and `PBControlAsync` with compile-time `_Static_assert` checks against Universal Interfaces `TCPiopb` offsets. Works under both native MacTCP and Open Transport's MacTCP compatibility layer.
 - **NAT router pacing**: Embedded Basilisk II NAT routers (such as `M5Tab-Macintosh`'s `net_router.cpp`) send an optimistic `SYN+ACK` before non-blocking `connect()` completes and have small RX queues without TCP window flow control. ScimitarHarness waits ~250 ms after `TCPActiveOpen` and sends POST bodies in paced 480-byte chunks, while `scimitar_relay.py` gently paces SSE lines (`--pace-ms`, default 15 ms) and MacBinary downloads (1 KiB / 60 ms).
-- **TextEdit 32 KB ceiling**: Classic Mac `TextEdit` holds at most 32 KB; the transcript automatically trims older lines from the top once it exceeds 24 KB.
+- **Offscreen Color QuickDraw (`src/chatview.c`)**: Renders chat bubbles and status animations into offscreen `GWorld`s and blits with `CopyBits` for smooth ~10 FPS animations without flicker on 68k hardware.
+- **Single-stream MacTCP reuse (`src/mactcp.c`)**: Keeps one `TCPCreate` stream across turns and resets it with `TCPClose` + `TCPAbort` after each response so Open Transport's MacTCP compatibility layer never exhausts stream slots (`-23009`).
 
 ## License
 

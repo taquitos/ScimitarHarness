@@ -1,8 +1,8 @@
 /*
  * ScimitarHarness - Classic 68k Macintosh AI chat harness.
- * Connects over native MacTCP (.IPP) to any OpenAI-compatible HTTP/1.0 SSE
- * streaming endpoint (directly on the LAN or via relay/scimitar_relay.py) and
- * streams text responses live into a scrollable QuickDraw/TextEdit window.
+ * Color QuickDraw chat bubbles (user right, assistant left) + live animated
+ * states (Ready, Connecting, Working, Thinking, Streaming, Error) over native
+ * MacTCP (.IPP) OpenAI-compatible SSE streaming.
  */
 #include <Types.h>
 #include <Quickdraw.h>
@@ -21,6 +21,7 @@
 
 #include "prefs.h"
 #include "mactcp.h"
+#include "chatview.h"
 
 /* Resource IDs */
 #define rMenuBar        128
@@ -65,29 +66,22 @@
 #define kPushButProc    0
 #define kScrollBarProc  16
 
-/* Transcript safety cap well below TextEdit's 32 KB ceiling */
-#define kLogMaxBytes    24000
-#define kLogTrimBytes   8000
-
 /* Window content layout (608 x 314) */
 static const Rect kLogFrame    = {   8,   8, 240, 584 };
-static const Rect kLogView     = {  12,  12, 236, 580 };
 static const Rect kScrollRect  = {   8, 584, 240, 600 };
-static const Rect kInputFrame  = { 248,   8, 292, 502 };
-static const Rect kInputView   = { 252,  12, 288, 498 };
-static const Rect kButtonRect  = { 254, 512, 286, 600 };
-static const Rect kStatusRect  = { 296,   8, 312, 600 };
+static const Rect kInputFrame  = { 248,   8, 290, 502 };
+static const Rect kInputView   = { 252,  12, 286, 498 };
+static const Rect kButtonRect  = { 253, 512, 285, 600 };
+static const Rect kStatusRect  = { 295,   8, 312, 600 };
 
 static WindowPtr      gWindow    = NULL;
-static TEHandle       gLogTE     = NULL;
 static TEHandle       gInputTE   = NULL;
-static TEHandle       gFocusTE   = NULL;
 static ControlHandle  gScrollBar = NULL;
 static ControlHandle  gSendBtn   = NULL;
 static Boolean        gDone      = false;
-static char           gStatus[160];
 
 static ScimitarClient gClient;
+static ChatView       gChatView;
 
 static void CToP(const char *src, Str255 dst)
 {
@@ -105,38 +99,10 @@ static void PToC(ConstStr255Param src, char *dst, short dstSize)
     dst[n] = '\0';
 }
 
-static void DrawStatus(void)
+static void FormatReadyStatus(char *buf, size_t cap)
 {
-    Str255 pstr;
-    GrafPtr savePort;
-    Rect r = kStatusRect;
-
-    if (!gWindow) return;
-    GetPort(&savePort);
-    SetPort(gWindow);
-    EraseRect(&r);
-    TextFont(kFontGeneva);
-    TextSize(9);
-    TextFace(0);
-    MoveTo(r.left + 2, r.bottom - 3);
-    CToP(gStatus, pstr);
-    DrawString(pstr);
-    SetPort(savePort);
-}
-
-static void SetStatus(const char *msg)
-{
-    strncpy(gStatus, msg, sizeof(gStatus) - 1);
-    gStatus[sizeof(gStatus) - 1] = '\0';
-    DrawStatus();
-}
-
-static void SetReadyStatus(void)
-{
-    char buf[160];
-    snprintf(buf, sizeof(buf), "Ready  |  %s @ %s:%u  (Return to send, Cmd-, Settings)",
+    snprintf(buf, cap, "Ready  |  %s @ %s:%u  (Return to send, Cmd-, Settings)",
              gClient.prefs.model, gClient.prefs.host, (unsigned)gClient.prefs.port);
-    SetStatus(buf);
 }
 
 static void DrawDefaultButtonOutline(Boolean active)
@@ -162,157 +128,83 @@ static void UpdateSendButton(Boolean busy)
     DrawDefaultButtonOutline(!busy);
 }
 
-static short CalcLogMaxScroll(void)
-{
-    short totalH, viewH;
-    if (!gLogTE || (*gLogTE)->lineHeight <= 0) return 0;
-    totalH = (short)((*gLogTE)->nLines * (*gLogTE)->lineHeight);
-    viewH = (short)(kLogView.bottom - kLogView.top);
-    if (totalH <= viewH) return 0;
-    return (short)((totalH - viewH + (*gLogTE)->lineHeight - 1) / (*gLogTE)->lineHeight);
-}
-
-static short CalcLogCurScroll(void)
-{
-    short diff;
-    if (!gLogTE || (*gLogTE)->lineHeight <= 0) return 0;
-    diff = (short)(kLogView.top - (*gLogTE)->destRect.top);
-    if (diff < 0) diff = 0;
-    return (short)(diff / (*gLogTE)->lineHeight);
-}
-
-static void SyncLogScrollBar(void)
-{
-    short maxVal, curVal;
-    if (!gScrollBar || !gLogTE) return;
-    maxVal = CalcLogMaxScroll();
-    curVal = CalcLogCurScroll();
-    if (curVal > maxVal) curVal = maxVal;
-    SetControlMaximum(gScrollBar, maxVal);
-    SetControlValue(gScrollBar, curVal);
-}
-
-static void ScrollLogToLine(short targetLine)
-{
-    short maxVal, curLine, deltaPx;
-    GrafPtr savePort;
-
-    if (!gLogTE) return;
-    maxVal = CalcLogMaxScroll();
-    if (targetLine < 0) targetLine = 0;
-    if (targetLine > maxVal) targetLine = maxVal;
-    curLine = CalcLogCurScroll();
-    if (targetLine == curLine) {
-        SyncLogScrollBar();
-        return;
-    }
-    deltaPx = (short)((curLine - targetLine) * (*gLogTE)->lineHeight);
-    GetPort(&savePort);
-    SetPort(gWindow);
-    TEScroll(0, deltaPx, gLogTE);
-    SyncLogScrollBar();
-    SetPort(savePort);
-}
-
-static void ScrollLogToBottom(void)
-{
-    ScrollLogToLine(CalcLogMaxScroll());
-}
-
 static pascal void ScrollActionProc(ControlHandle ctl, short part)
 {
-    short cur = GetControlValue(ctl);
-    short page = (short)((kLogView.bottom - kLogView.top) / (*gLogTE)->lineHeight - 1);
-    if (page < 1) page = 1;
+    (void)ctl;
+    ChatView_HandleScrollPart(&gChatView, part);
+}
 
-    switch (part) {
-    case inUpButton:   ScrollLogToLine((short)(cur - 1));    break;
-    case inDownButton: ScrollLogToLine((short)(cur + 1));    break;
-    case inPageUp:     ScrollLogToLine((short)(cur - page)); break;
-    case inPageDown:   ScrollLogToLine((short)(cur + page)); break;
-    default: break;
+/* Callbacks from ScimitarClient */
+static void OnStateChange(ScimitarUIState st, uint32_t metric, void *ctx)
+{
+    char buf[160];
+    (void)ctx;
+
+    switch (st) {
+    case SCIM_UI_READY:
+        FormatReadyStatus(buf, sizeof(buf));
+        ChatView_SetState(&gChatView, SCIM_UI_READY, metric, buf);
+        break;
+    case SCIM_UI_CONNECTING:
+        snprintf(buf, sizeof(buf), "Connecting to %s:%u...",
+                 gClient.prefs.host, (unsigned)gClient.prefs.port);
+        ChatView_SetState(&gChatView, SCIM_UI_CONNECTING, metric, buf);
+        break;
+    case SCIM_UI_WORKING:
+        snprintf(buf, sizeof(buf), "Working -- waiting for %s...",
+                 gClient.prefs.model);
+        ChatView_SetState(&gChatView, SCIM_UI_WORKING, metric, buf);
+        break;
+    case SCIM_UI_THINKING:
+        snprintf(buf, sizeof(buf), "Thinking... (%lu chars)",
+                 (unsigned long)metric);
+        ChatView_SetState(&gChatView, SCIM_UI_THINKING, metric, buf);
+        break;
+    case SCIM_UI_STREAMING:
+        snprintf(buf, sizeof(buf), "Streaming from %s... (%lu chars)",
+                 gClient.prefs.model, (unsigned long)metric);
+        ChatView_SetState(&gChatView, SCIM_UI_STREAMING, metric, buf);
+        break;
+    case SCIM_UI_ERROR:
+        /* Final error message is set in OnDone */
+        break;
     }
-}
-
-static void AppendLogText(const char *text, short len)
-{
-    GrafPtr savePort;
-    long curLen;
-
-    if (!gLogTE || !text || len <= 0) return;
-
-    GetPort(&savePort);
-    SetPort(gWindow);
-
-    curLen = (*gLogTE)->teLength;
-    if (curLen + len > kLogMaxBytes) {
-        long trimTo = kLogTrimBytes;
-        if (trimTo > curLen) trimTo = curLen;
-        TESetSelect(0, trimTo, gLogTE);
-        TEDelete(gLogTE);
-        curLen = (*gLogTE)->teLength;
-    }
-
-    TESetSelect(curLen, curLen, gLogTE);
-    TEInsert((Ptr)text, len, gLogTE);
-    ScrollLogToBottom();
-
-    SetPort(savePort);
-}
-
-static void AppendLogStr(const char *s)
-{
-    AppendLogText(s, (short)strlen(s));
-}
-
-static void SetFocus(TEHandle target)
-{
-    if (gFocusTE == target) return;
-    if (gFocusTE) TEDeactivate(gFocusTE);
-    gFocusTE = target;
-    if (gFocusTE) TEActivate(gFocusTE);
 }
 
 static void OnToken(const char *text, short len, void *ctx)
 {
     (void)ctx;
-    AppendLogText(text, len);
+    ChatView_AppendAssistant(&gChatView, text, len);
 }
 
 static void OnDone(Boolean ok, const char *errMsg, void *ctx)
 {
+    char buf[160];
     (void)ctx;
+
+    ChatView_EndAssistant(&gChatView, ok, errMsg);
     if (!ok && errMsg && errMsg[0]) {
-        AppendLogStr("\r[");
-        AppendLogStr(errMsg);
-        AppendLogStr("]\r\r");
-        SetStatus(errMsg);
+        ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errMsg);
     } else {
-        AppendLogStr("\r\r");
-        SetReadyStatus();
+        FormatReadyStatus(buf, sizeof(buf));
+        ChatView_SetState(&gChatView, SCIM_UI_READY, gClient.streamChars, buf);
     }
     UpdateSendButton(false);
-    SetFocus(gInputTE);
 }
 
 static void ClearChat(void)
 {
-    GrafPtr savePort;
+    char buf[160];
     if (gClient.state != SCIM_IDLE) {
         Scimitar_Abort(&gClient);
     }
     Scimitar_ClearHistory(&gClient);
-
-    GetPort(&savePort);
-    SetPort(gWindow);
-    TESetSelect(0, (*gLogTE)->teLength, gLogTE);
-    TEDelete(gLogTE);
-    ScrollLogToLine(0);
-    AppendLogStr("ScimitarHarness ready. Type a message below and press Return.\r"
-                 "Configure your endpoint in File -> Settings... (Cmd-,).\r\r");
-    SetPort(savePort);
-    SetReadyStatus();
-    SetFocus(gInputTE);
+    ChatView_Clear(&gChatView);
+    ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                       "ScimitarHarness ready. Type a message below and press Return.");
+    FormatReadyStatus(buf, sizeof(buf));
+    ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
+    UpdateSendButton(false);
 }
 
 static void SendPrompt(void)
@@ -352,6 +244,7 @@ static void SendPrompt(void)
     if (end <= start) return;
     prompt[end] = '\0';
 
+    /* Clear input box */
     GetPort(&savePort);
     SetPort(gWindow);
     TESetSelect(0, (*gInputTE)->teLength, gInputTE);
@@ -360,26 +253,18 @@ static void SendPrompt(void)
     TECalText(gInputTE);
     SetPort(savePort);
 
-    AppendLogStr("You: ");
-    AppendLogStr(prompt + start);
-    AppendLogStr("\rAssistant: ");
+    /* Right-aligned user bubble + placeholder left-side assistant bubble */
+    ChatView_AddBubble(&gChatView, CHAT_ROLE_USER, prompt + start);
+    ChatView_BeginAssistant(&gChatView);
 
     errBuf[0] = '\0';
     if (!Scimitar_StartChat(&gClient, prompt + start, errBuf, sizeof(errBuf))) {
-        AppendLogStr("[");
-        AppendLogStr(errBuf);
-        AppendLogStr("]\r\r");
-        SetStatus(errBuf);
+        ChatView_EndAssistant(&gChatView, false, errBuf);
+        ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errBuf);
         return;
     }
 
     UpdateSendButton(true);
-    {
-        char st[160];
-        snprintf(st, sizeof(st), "Streaming from %s @ %s:%u...",
-                 gClient.prefs.model, gClient.prefs.host, (unsigned)gClient.prefs.port);
-        SetStatus(st);
-    }
 }
 
 static void SetDlgText(DialogPtr dlg, short itemNo, const char *cstr)
@@ -473,7 +358,8 @@ static void DoSettingsDialog(void)
         if (val >= 16 && val <= 8192) gClient.prefs.maxTokens = (uint16_t)val;
 
         Prefs_Save(&gClient.prefs);
-        SetReadyStatus();
+        FormatReadyStatus(tmp, sizeof(tmp));
+        ChatView_SetState(&gChatView, SCIM_UI_READY, 0, tmp);
     }
 
     DisposeDialog(dlg);
@@ -517,15 +403,10 @@ static void DrawWindow(WindowPtr w)
     SetPort(w);
     EraseRect(&w->portRect);
 
-    r = kLogFrame;
-    FrameRect(&r);
+    ChatView_Draw(&gChatView);
+
     r = kInputFrame;
     FrameRect(&r);
-
-    if (gLogTE) {
-        r = kLogView;
-        TEUpdate(&r, gLogTE);
-    }
     if (gInputTE) {
         r = kInputView;
         TEUpdate(&r, gInputTE);
@@ -533,7 +414,7 @@ static void DrawWindow(WindowPtr w)
 
     DrawControls(w);
     DrawDefaultButtonOutline(gClient.state == SCIM_IDLE);
-    DrawStatus();
+    ChatView_DrawStatus(&gChatView);
 }
 
 static void DoMenuCommand(long menuResult)
@@ -560,16 +441,20 @@ static void DoMenuCommand(long menuResult)
     case mEdit:
         switch (item) {
         case iCut:
-            if (gFocusTE == gInputTE) TECut(gInputTE);
+            TECut(gInputTE);
             break;
         case iCopy:
-            if (gFocusTE) TECopy(gFocusTE);
+            if ((*gInputTE)->selStart != (*gInputTE)->selEnd) {
+                TECopy(gInputTE);
+            } else {
+                ChatView_CopyLastReply(&gChatView);
+            }
             break;
         case iPaste:
-            if (gFocusTE == gInputTE) TEPaste(gInputTE);
+            TEPaste(gInputTE);
             break;
         case iSelectAll:
-            if (gFocusTE) TESetSelect(0, (*gFocusTE)->teLength, gFocusTE);
+            TESetSelect(0, (*gInputTE)->teLength, gInputTE);
             break;
         }
         break;
@@ -598,7 +483,7 @@ static void HandleContentClick(WindowPtr w, EventRecord *event)
         } else if (ctl == gScrollBar) {
             if (part == inThumb) {
                 if (TrackControl(ctl, localPt, NULL) != 0) {
-                    ScrollLogToLine(GetControlValue(ctl));
+                    ChatView_HandleScrollThumb(&gChatView);
                 }
             } else {
                 ControlActionUPP upp = NewControlActionUPP(ScrollActionProc);
@@ -609,11 +494,7 @@ static void HandleContentClick(WindowPtr w, EventRecord *event)
     }
 
     if (PtInRect(localPt, &kInputFrame)) {
-        SetFocus(gInputTE);
         TEClick(localPt, extend, gInputTE);
-    } else if (PtInRect(localPt, &kLogFrame)) {
-        SetFocus(gLogTE);
-        TEClick(localPt, extend, gLogTE);
     }
 }
 
@@ -640,7 +521,6 @@ static void HandleKey(EventRecord *event)
         return;
     }
 
-    SetFocus(gInputTE);
     GetPort(&savePort);
     SetPort(gWindow);
     TEKey(ch, gInputTE);
@@ -695,11 +575,11 @@ static void DoEvent(EventRecord *event)
 
     case activateEvt:
         w = (WindowPtr)event->message;
-        if (w == gWindow) {
+        if (w == gWindow && gInputTE) {
             if (event->modifiers & activeFlag) {
-                if (gFocusTE) TEActivate(gFocusTE);
+                TEActivate(gInputTE);
             } else {
-                if (gFocusTE) TEDeactivate(gFocusTE);
+                TEDeactivate(gInputTE);
             }
         }
         break;
@@ -713,6 +593,11 @@ int main(void)
     Rect rView, rDest;
     ScimitarPrefs prefs;
     Boolean loadedPrefs;
+    char statusBuf[160];
+
+    MaxApplZone();
+    MoreMasters();
+    MoreMasters();
 
     InitGraf(&qd.thePort);
     InitFonts();
@@ -730,53 +615,54 @@ int main(void)
 
     FlushEvents(everyEvent, 0);
 
-    gWindow = GetNewWindow(rWindow, NULL, (WindowPtr)-1);
+    /* Color QuickDraw window for chat bubbles and animated indicators */
+    gWindow = GetNewCWindow(rWindow, NULL, (WindowPtr)-1);
     if (!gWindow) return 1;
     SetPort(gWindow);
 
+    /* Input TextEdit (Geneva 10pt) */
     TextFont(kFontGeneva);
     TextSize(10);
-    rView = kLogView;
-    rDest = kLogView;
-    gLogTE = TENew(&rDest, &rView);
-    if (gLogTE) {
-        (*gLogTE)->crOnly = 0;
-    }
-
     rView = kInputView;
     rDest = kInputView;
     gInputTE = TENew(&rDest, &rView);
     if (gInputTE) {
         (*gInputTE)->crOnly = 0;
         TEAutoView(true, gInputTE);
+        TEActivate(gInputTE);
     }
 
+    /* Scrollbar and Send/Stop button */
     TextFont(kFontSystem);
     TextSize(12);
     gScrollBar = NewControl(gWindow, &kScrollRect, "\p", true, 0, 0, 0, kScrollBarProc, 0);
     gSendBtn   = NewControl(gWindow, &kButtonRect, "\pSend", true, 0, 0, 1, kPushButProc, 0);
 
-    loadedPrefs = Prefs_Load(&prefs);
-    Scimitar_Init(&gClient, &prefs, OnToken, OnDone, NULL);
+    ChatView_Init(&gChatView, gWindow, &kLogFrame, &kStatusRect, gScrollBar);
 
-    SetFocus(gInputTE);
+    loadedPrefs = Prefs_Load(&prefs);
+    Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone, NULL);
+
     if (loadedPrefs) {
-        AppendLogStr("ScimitarHarness ready. Type a message below and press Return.\r\r");
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                           "ScimitarHarness ready. Type a message below and press Return.");
     } else {
-        AppendLogStr("Welcome to ScimitarHarness!\r"
-                     "Open File -> Settings... (Cmd-,) to set your Host IP, Port, and Model.\r"
-                     "Preferences are saved in System Folder:Preferences:ScimitarHarness Prefs.\r\r");
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                           "Welcome to ScimitarHarness! Open File -> Settings... (Cmd-,) to configure.");
     }
-    SetReadyStatus();
+
+    FormatReadyStatus(statusBuf, sizeof(statusBuf));
+    ChatView_SetState(&gChatView, SCIM_UI_READY, 0, statusBuf);
     DrawWindow(gWindow);
 
     while (!gDone) {
-        unsigned long sleepTicks = (gClient.state != SCIM_IDLE) ? 2 : 10;
+        unsigned long sleepTicks = (gClient.state != SCIM_IDLE) ? 2 : 6;
         if (WaitNextEvent(everyEvent, &event, sleepTicks, NULL)) {
             DoEvent(&event);
         }
         Scimitar_Poll(&gClient);
-        if (gFocusTE == gInputTE) {
+        ChatView_TickAnim(&gChatView);
+        if (gInputTE) {
             GrafPtr savePort;
             GetPort(&savePort);
             SetPort(gWindow);
@@ -786,7 +672,7 @@ int main(void)
     }
 
     Scimitar_Shutdown(&gClient);
-    if (gLogTE) TEDispose(gLogTE);
+    ChatView_Dispose(&gChatView);
     if (gInputTE) TEDispose(gInputTE);
     if (gWindow) DisposeWindow(gWindow);
     return 0;
