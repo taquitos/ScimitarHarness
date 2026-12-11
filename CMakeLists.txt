@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+project(ScimitarHarness C)
+
+include(add_application)
+
+add_application(ScimitarHarness
+    src/main.c
+    src/mactcp.c
+    src/prefs.c
+    src/scimitar.r
+)

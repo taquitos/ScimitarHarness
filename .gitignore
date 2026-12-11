@@ -1,0 +1,28 @@
+# Build artifacts
+build/
+*.o
+*.obj
+*.bin
+*.dsk
+*.APPL
+*.ad
+*.gdb
+.finf/
+.rsrc/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local secrets & environment files
+.env
+.env.*
+*.key
+*.pem
+*.token
+secrets.*
+
+# OS metadata
+.DS_Store
+._*

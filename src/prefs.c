@@ -1,0 +1,167 @@
+#include "prefs.h"
+
+#include <Files.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const unsigned char kPrefsFileName[] = "\pScimitarHarness Prefs";
+
+/* Classic Mac Folder Manager constants */
+#ifndef kOnSystemDisk
+#define kOnSystemDisk ((int16_t)-32768)
+#endif
+#ifndef kPreferencesFolderType
+#define kPreferencesFolderType 'pref'
+#endif
+#ifndef fsRdPerm
+#define fsRdPerm 1
+#endif
+#ifndef fsWrPerm
+#define fsWrPerm 2
+#endif
+
+void Prefs_SetDefaults(ScimitarPrefs *p)
+{
+    memset(p, 0, sizeof(*p));
+    strncpy(p->host, "192.168.1.100", sizeof(p->host) - 1);
+    p->port = 18006;
+    strncpy(p->path, "/v1/chat/completions", sizeof(p->path) - 1);
+    strncpy(p->model, "local-model", sizeof(p->model) - 1);
+    p->apiKey[0] = '\0';
+    p->reasoningEffort[0] = '\0';
+    p->maxTokens = 512;
+    strncpy(p->systemPrompt,
+            "You are a helpful assistant running inside a classic Macintosh app. "
+            "Reply in concise plain text without markdown formatting.",
+            sizeof(p->systemPrompt) - 1);
+}
+
+static Boolean LocatePrefsFolder(int16_t *vRefNum, int32_t *dirID)
+{
+    OSErr err = FindFolder(kOnSystemDisk, kPreferencesFolderType, true, vRefNum, dirID);
+    if (err == noErr) return true;
+    /* Fallback to current working directory on older systems */
+    *vRefNum = 0;
+    *dirID = 0;
+    return true;
+}
+
+static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
+{
+    if (strcmp(key, "host") == 0 && val[0]) {
+        strncpy(p->host, val, sizeof(p->host) - 1);
+        p->host[sizeof(p->host) - 1] = '\0';
+    } else if (strcmp(key, "port") == 0) {
+        long v = strtol(val, NULL, 10);
+        if (v > 0 && v <= 65535) p->port = (uint16_t)v;
+    } else if (strcmp(key, "path") == 0 && val[0] == '/') {
+        strncpy(p->path, val, sizeof(p->path) - 1);
+        p->path[sizeof(p->path) - 1] = '\0';
+    } else if (strcmp(key, "model") == 0 && val[0]) {
+        strncpy(p->model, val, sizeof(p->model) - 1);
+        p->model[sizeof(p->model) - 1] = '\0';
+    } else if (strcmp(key, "api_key") == 0) {
+        strncpy(p->apiKey, val, sizeof(p->apiKey) - 1);
+        p->apiKey[sizeof(p->apiKey) - 1] = '\0';
+    } else if (strcmp(key, "reasoning_effort") == 0) {
+        strncpy(p->reasoningEffort, val, sizeof(p->reasoningEffort) - 1);
+        p->reasoningEffort[sizeof(p->reasoningEffort) - 1] = '\0';
+    } else if (strcmp(key, "max_tokens") == 0) {
+        long v = strtol(val, NULL, 10);
+        if (v >= 16 && v <= 8192) p->maxTokens = (uint16_t)v;
+    } else if (strcmp(key, "system_prompt") == 0) {
+        strncpy(p->systemPrompt, val, sizeof(p->systemPrompt) - 1);
+        p->systemPrompt[sizeof(p->systemPrompt) - 1] = '\0';
+    }
+}
+
+Boolean Prefs_Load(ScimitarPrefs *p)
+{
+    int16_t vRef = 0;
+    int32_t dirID = 0;
+    short refNum = 0;
+    long eof = 0;
+    char buf[2048];
+    char *cur;
+    OSErr err;
+
+    Prefs_SetDefaults(p);
+    LocatePrefsFolder(&vRef, &dirID);
+
+    err = HOpen(vRef, dirID, kPrefsFileName, fsRdPerm, &refNum);
+    if (err != noErr) return false;
+
+    err = GetEOF(refNum, &eof);
+    if (err != noErr || eof <= 0) {
+        FSClose(refNum);
+        return false;
+    }
+    if (eof >= (long)sizeof(buf)) eof = (long)sizeof(buf) - 1;
+
+    err = FSRead(refNum, &eof, buf);
+    FSClose(refNum);
+    if (err != noErr && err != eofErr) return false;
+    buf[eof] = '\0';
+
+    cur = buf;
+    while (*cur) {
+        char *line = cur;
+        char *eq;
+        while (*cur && *cur != '\r' && *cur != '\n') cur++;
+        if (*cur) *cur++ = '\0';
+        while (*cur == '\r' || *cur == '\n') cur++;
+
+        if (line[0] == '#' || line[0] == '\0') continue;
+        eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        ApplyKeyValue(p, line, eq + 1);
+    }
+
+    return true;
+}
+
+Boolean Prefs_Save(const ScimitarPrefs *p)
+{
+    int16_t vRef = 0;
+    int32_t dirID = 0;
+    short refNum = 0;
+    char buf[2048];
+    long len;
+    OSErr err;
+
+    LocatePrefsFolder(&vRef, &dirID);
+
+    HCreate(vRef, dirID, kPrefsFileName, 'ttxt', 'TEXT');
+    err = HOpen(vRef, dirID, kPrefsFileName, fsWrPerm, &refNum);
+    if (err != noErr) return false;
+
+    len = snprintf(
+        buf, sizeof(buf),
+        "# ScimitarHarness Preferences\r"
+        "host=%s\r"
+        "port=%u\r"
+        "path=%s\r"
+        "model=%s\r"
+        "api_key=%s\r"
+        "reasoning_effort=%s\r"
+        "max_tokens=%u\r"
+        "system_prompt=%s\r",
+        p->host,
+        (unsigned)p->port,
+        p->path,
+        p->model,
+        p->apiKey,
+        p->reasoningEffort,
+        (unsigned)p->maxTokens,
+        p->systemPrompt);
+
+    if (len < 0) len = 0;
+    if (len >= (long)sizeof(buf)) len = (long)sizeof(buf) - 1;
+
+    SetEOF(refNum, 0);
+    err = FSWrite(refNum, &len, buf);
+    FSClose(refNum);
+    return (err == noErr);
+}

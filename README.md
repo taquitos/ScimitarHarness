@@ -1,0 +1,115 @@
+# ScimitarHarness
+
+A lightweight, native 68k classic Macintosh AI chat harness (System 7 / Mac OS 8.1) built with [Retro68](https://github.com/autc04/Retro68).
+
+ScimitarHarness talks over classic **MacTCP (`.IPP`)** to any OpenAI-compatible HTTP/1.0 Server-Sent Events (`text/event-stream`) endpoint (`POST /v1/chat/completions`) and streams text responses live into a scrollable Platinum QuickDraw / TextEdit window.
+
+Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II) and designed to work on any 68k Mac or emulator with MacTCP or Open Transport TCP/IP.
+
+## Features
+
+- **Native 68k async MacTCP client** (`PBControlAsync` on `.IPP`): UI stays responsive while connecting and streaming; press `⌘.` or click **Stop** to cancel mid-stream.
+- **Real-time SSE token streaming**: parses `data: {...}` `choices[0].delta.content` chunks incrementally, decoding JSON escapes and common UTF-8 punctuation cleanly into classic Mac text (`\r` line breaks, MacRoman/ASCII).
+- **Multi-turn conversation history**: keeps recent turns in memory; `File → Clear Chat` (`⌘K`) resets the thread.
+- **Fully configurable & persistent preferences**: saved as plain text in `System Folder:Preferences:ScimitarHarness Prefs` and editable either inside Mac OS (`File → Settings...` / `⌘,` and `File → System Prompt...` / `⌘P`) or directly in SimpleText:
+  - Host IPv4 address & TCP port
+  - Endpoint path (default `/v1/chat/completions`)
+  - Model ID
+  - Optional Bearer API key
+  - Optional `reasoning_effort` parameter (omitted when blank)
+  - `max_tokens` limit
+  - Custom system prompt
+- **Optional LAN HTTP/HTTPS relay (`relay/scimitar_relay.py`)**: zero-dependency Python 3 bridge so classic 68k Macs without modern TLS (or without storing API keys on the Mac) can talk to HTTPS APIs, authenticated backends, or loopback SSH tunnels.
+
+## Quick Start
+
+### 1. Build the 68k Mac Application
+
+Requires Docker (`--platform linux/amd64` is used automatically for Apple Silicon hosts via Rosetta):
+
+```sh
+./scripts/build.sh
+```
+
+Outputs:
+- `build/ScimitarHarness.bin` — MacBinary II application (`APPL`)
+- `build/ScimitarHarness.dsk` — 800K HFS disk image containing `ScimitarHarness`
+
+### 2. Run the Relay (Optional)
+
+If your LLM backend already listens over plain HTTP on your LAN without authentication (for example, Ollama or `llama-server` bound to `0.0.0.0`), you can point ScimitarHarness straight at it in **File → Settings...** (`⌘,`).
+
+If your backend uses **HTTPS**, binds to **loopback / an SSH tunnel**, or requires an **API key** that you prefer not to store on the classic Mac, run the included relay on a modern host on the same LAN:
+
+```sh
+# Local Ollama
+python3 relay/scimitar_relay.py --upstream http://127.0.0.1:11434 --default-model llama3.2
+
+# Authenticated local or SSH-tunneled server (key loaded from file at runtime)
+python3 relay/scimitar_relay.py \
+  --upstream http://127.0.0.1:8080 \
+  --api-key-file ~/.config/llm/api-key \
+  --reasoning-effort none
+
+# Remote HTTPS OpenAI-compatible endpoint
+SCIMITAR_API_KEY="sk-..." python3 relay/scimitar_relay.py \
+  --upstream https://api.openai.com \
+  --default-model gpt-4o-mini
+```
+
+All relay options can also be passed via environment variables:
+`SCIMITAR_BIND`, `SCIMITAR_PORT`, `SCIMITAR_UPSTREAM_URL`, `SCIMITAR_API_KEY`, `SCIMITAR_API_KEY_FILE`, `SCIMITAR_DEFAULT_MODEL`, `SCIMITAR_REASONING_EFFORT`, `SCIMITAR_PACE_MS`, `SCIMITAR_SERVE_BIN`.
+
+### 3. Deploy to Your Classic Mac
+
+**Option A — Over-the-air via a classic Mac web browser (no disk/SD swap):**
+
+Start the relay with `--serve-bin build/ScimitarHarness.bin`:
+
+```sh
+python3 relay/scimitar_relay.py \
+  --upstream http://127.0.0.1:11434 \
+  --serve-bin build/ScimitarHarness.bin
+```
+
+Open `http://<host-lan-ip>:18006/` in Internet Explorer 3.x/4.x or Netscape on your classic Mac and click **Download ScimitarHarness.bin**. The browser automatically decodes MacBinary II into a runnable `ScimitarHarness` application on your Desktop.
+
+**Option B — Copy directly into an HFS disk image (`hfsutils`):**
+
+```sh
+hmount YourMacDisk.dsk
+hcopy -m build/ScimitarHarness.bin ":ScimitarHarness"
+humount
+```
+
+### 4. Configure Inside Mac OS
+
+1. Ensure the Mac's **TCP/IP** control panel is active (`Connect via: Ethernet`, DHCP or static IP).
+2. Launch **ScimitarHarness**.
+3. Open **File → Settings...** (`⌘,`) and enter your LAN host IP (or relay IP), port, endpoint path, model name, and optional API key / reasoning effort, then click **Save**.
+4. Optionally customize the system prompt in **File → System Prompt...** (`⌘P`).
+5. Type a message in the bottom box and press **Return** to stream a response.
+
+Preferences are stored in plain text at `System Folder:Preferences:ScimitarHarness Prefs`:
+
+```ini
+# ScimitarHarness Preferences
+host=192.168.1.100
+port=18006
+path=/v1/chat/completions
+model=local-model
+api_key=
+reasoning_effort=
+max_tokens=512
+system_prompt=You are a helpful assistant running inside a classic Macintosh app. Reply in concise plain text without markdown formatting.
+```
+
+## Architecture & Compatibility Notes
+
+- **Classic 68k MacTCP (`.IPP`)**: Uses `OpenDriver("\p.IPP")` and `PBControlAsync` with compile-time `_Static_assert` checks against Universal Interfaces `TCPiopb` offsets. Works under both native MacTCP and Open Transport's MacTCP compatibility layer.
+- **NAT router pacing**: Embedded Basilisk II NAT routers (such as `M5Tab-Macintosh`'s `net_router.cpp`) send an optimistic `SYN+ACK` before non-blocking `connect()` completes and have small RX queues without TCP window flow control. ScimitarHarness waits ~250 ms after `TCPActiveOpen` and sends POST bodies in paced 480-byte chunks, while `scimitar_relay.py` gently paces SSE lines (`--pace-ms`, default 15 ms) and MacBinary downloads (1 KiB / 60 ms).
+- **TextEdit 32 KB ceiling**: Classic Mac `TextEdit` holds at most 32 KB; the transcript automatically trims older lines from the top once it exceeds 24 KB.
+
+## License
+
+[MIT](LICENSE)
