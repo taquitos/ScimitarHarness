@@ -180,7 +180,8 @@ static void ResetStreamConn(ScimitarClient *c, Boolean abortOnly)
     c->state = SCIM_IDLE;
 }
 
-static void DestroyStream(ScimitarClient *c)
+/* Release the MacTCP stream handle while keeping streamBuf allocated to avoid 68k heap churn */
+static void ReleaseStreamHandle(ScimitarClient *c)
 {
     TCPiopb ctl;
 
@@ -193,6 +194,13 @@ static void DestroyStream(ScimitarClient *c)
         PBControlSync((ParmBlkPtr)&ctl);
         c->stream = 0;
     }
+    c->streamReused = false;
+    c->state = SCIM_IDLE;
+}
+
+static void DestroyStream(ScimitarClient *c)
+{
+    ReleaseStreamHandle(c);
     if (c->streamBuf) {
         DisposePtr(c->streamBuf);
         c->streamBuf = NULL;
@@ -1160,39 +1168,67 @@ static void IssueNextRecv(ScimitarClient *c)
     PBControlAsync((ParmBlkPtr)&c->pb);
 }
 
-static Boolean OpenPreparedRequest(ScimitarClient *c, ip_addr remoteIP,
-                                   ScimitarOp op, ScimitarUIState initialUI,
-                                   char *errOut, short errOutSize)
+static Boolean EnsureStreamHandle(ScimitarClient *c, char *errOut, short errOutSize)
 {
     TCPiopb createPB;
     OSErr err;
 
-    /* Reuse one MacTCP stream across turns so Open Transport never runs out of streams */
-    if (!c->stream) {
+    if (c->stream) {
+        c->streamReused = true;
+        return true;
+    }
+    if (!c->streamBuf) {
+        c->streamBuf = NewPtr(SCIM_STREAM_BUF_SIZE);
         if (!c->streamBuf) {
-            c->streamBuf = NewPtr(SCIM_STREAM_BUF_SIZE);
-            if (!c->streamBuf) {
-                if (errOut) snprintf(errOut, errOutSize, "Out of memory for TCP buffer.");
-                return false;
-            }
-        }
-
-        memset(&createPB, 0, sizeof(createPB));
-        createPB.ioCRefNum = c->ippRefNum;
-        createPB.csCode = TCPCreate;
-        createPB.csParam.create.rcvBuff = c->streamBuf;
-        createPB.csParam.create.rcvBuffLen = SCIM_STREAM_BUF_SIZE;
-        err = PBControlSync((ParmBlkPtr)&createPB);
-        if (err != noErr) {
-            DisposePtr(c->streamBuf);
-            c->streamBuf = NULL;
-            if (errOut) snprintf(errOut, errOutSize, "TCPCreate failed (%d).", (int)err);
+            if (errOut) snprintf(errOut, errOutSize, "Out of memory for TCP buffer.");
             return false;
         }
-        c->stream = createPB.tcpStream;
+    }
+
+    memset(&createPB, 0, sizeof(createPB));
+    createPB.ioCRefNum = c->ippRefNum;
+    createPB.csCode = TCPCreate;
+    createPB.csParam.create.rcvBuff = c->streamBuf;
+    createPB.csParam.create.rcvBuffLen = SCIM_STREAM_BUF_SIZE;
+    err = PBControlSync((ParmBlkPtr)&createPB);
+    if (err != noErr) {
+        if (errOut) snprintf(errOut, errOutSize, "TCPCreate failed (%d).", (int)err);
+        return false;
+    }
+    c->stream = createPB.tcpStream;
+    c->streamReused = false;
+    return true;
+}
+
+static void BeginAsyncOpen(ScimitarClient *c, ip_addr remoteIP)
+{
+    memset(&c->pb, 0, sizeof(c->pb));
+    c->pb.ioCRefNum = c->ippRefNum;
+    c->pb.csCode = TCPActiveOpen;
+    c->pb.tcpStream = c->stream;
+    c->pb.csParam.open.ulpTimeoutValue = 20;
+    c->pb.csParam.open.ulpTimeoutAction = 1;
+    c->pb.csParam.open.validityFlags = (int8_t)0xC0;
+    c->pb.csParam.open.remoteHost = remoteIP;
+    c->pb.csParam.open.remotePort = c->prefs.port;
+    c->pb.ioResult = inProgress;
+
+    c->state = SCIM_CONNECTING;
+    PBControlAsync((ParmBlkPtr)&c->pb);
+}
+
+static Boolean OpenPreparedRequest(ScimitarClient *c, ip_addr remoteIP,
+                                   ScimitarOp op, ScimitarUIState initialUI,
+                                   char *errOut, short errOutSize)
+{
+    /* Reuse one MacTCP stream across turns so Open Transport never runs out of streams */
+    if (!EnsureStreamHandle(c, errOut, errOutSize)) {
+        return false;
     }
 
     c->activeOp = op;
+    c->activeRemoteIP = remoteIP;
+    c->connectRetried = false;
     c->reqSent = 0;
     c->chunkLen = 0;
     c->waitUntilTick = 0;
@@ -1211,20 +1247,8 @@ static Boolean OpenPreparedRequest(ScimitarClient *c, ip_addr remoteIP,
     c->finishReasonToolCalls = false;
     memset(c->pendingTools, 0, sizeof(c->pendingTools));
 
-    memset(&c->pb, 0, sizeof(c->pb));
-    c->pb.ioCRefNum = c->ippRefNum;
-    c->pb.csCode = TCPActiveOpen;
-    c->pb.tcpStream = c->stream;
-    c->pb.csParam.open.ulpTimeoutValue = 20;
-    c->pb.csParam.open.ulpTimeoutAction = 1;
-    c->pb.csParam.open.validityFlags = (int8_t)0xC0;
-    c->pb.csParam.open.remoteHost = remoteIP;
-    c->pb.csParam.open.remotePort = c->prefs.port;
-    c->pb.ioResult = inProgress;
-
-    c->state = SCIM_CONNECTING;
     NotifyState(c, initialUI, 0);
-    PBControlAsync((ParmBlkPtr)&c->pb);
+    BeginAsyncOpen(c, remoteIP);
     return true;
 }
 
@@ -1708,8 +1732,20 @@ void Scimitar_Poll(ScimitarClient *c)
     switch (c->state) {
     case SCIM_CONNECTING:
         if (res != noErr) {
-            if (res == invalidStreamPtr || res == connectionExists) {
-                DestroyStream(c);
+            Boolean wasReused = c->streamReused;
+            /*
+             * Always release the failed MacTCP stream: in Open Transport 1.3's
+             * .IPP layer, a stream whose TCPActiveOpen fails with openFailed
+             * (-23015) stays poisoned across TCPAbort and rejects all future
+             * opens until TCPRelease + TCPCreate.
+             */
+            ReleaseStreamHandle(c);
+            if (wasReused && !c->connectRetried) {
+                c->connectRetried = true;
+                if (EnsureStreamHandle(c, NULL, 0)) {
+                    BeginAsyncOpen(c, c->activeRemoteIP);
+                    return;
+                }
             }
             snprintf(msg, sizeof(msg), "Connect failed (%d) to %s:%u",
                      (int)res, c->prefs.host, (unsigned)c->prefs.port);

@@ -96,6 +96,9 @@ typedef struct {
     uint8_t       activeMode;   /* ScimitarCoachMode for current chat */
     StreamPtr     stream;
     Ptr           streamBuf;
+    Boolean       streamReused;
+    Boolean       connectRetried;
+    ip_addr       activeRemoteIP;
     TCPiopb       pb;
     wdsEntry      wds[2];
 
