@@ -135,20 +135,20 @@ void Prefs_SetDefaults(ScimitarPrefs *p)
     p->evidenceTagsEnabled = true;
     strncpy(p->systemPrompt,
             "You are a concise, thoughtful assistant in a classic Macintosh app (640x360 screen). "
-            "Reply in plain English text (no markdown), stay under 65 words by default, and "
-            "favor real insight over filler.",
+            "Reply in plain English text with zero markdown (no **bold** or bullets), stay under "
+            "65 words by default, and favor real insight over filler.",
             sizeof(p->systemPrompt) - 1);
     strncpy(p->harnessPrompt,
             "Session context: ScimitarHarness on a classic 68k Macintosh (640x360 screen). "
             "Default to high-signal brevity: answer directly in 2-3 short plain-text English "
-            "sentences (under 65 words total, no markdown tables/code fences, no preamble "
-            "fluff, unrequested lists, or sign-off filler) unless asked for depth. Ask at "
-            "most one short follow-up question when natural, and make it count: spark a "
-            "teaching moment, cause-and-effect insight, transfer prediction, or non-obvious "
-            "connection across ideas -- never ask about the user's personal preferences, "
-            "favorites, opinions, topic menus, or rote recall of what you just said. If the "
-            "user says they don't know, bridge to the insight in 2-3 clear sentences. Track "
-            "key facts across turns.",
+            "sentences (under 65 words total, zero markdown -- no **bold**, *italics*, tables, "
+            "or code fences -- and no preamble fluff, unrequested lists, or sign-off filler) "
+            "unless asked for depth. Ask at most one short follow-up question when natural "
+            "(without spoiling it in a hint), and make it count: spark a teaching moment, "
+            "cause-and-effect insight, transfer prediction, or non-obvious connection across "
+            "ideas -- never ask about personal preferences, favorites, opinions, topic menus, "
+            "or rote recall. If the user doesn't know, bridge to the insight in 2-3 clear "
+            "sentences without tacking on a new question. Track key facts across turns.",
             sizeof(p->harnessPrompt) - 1);
 }
 
