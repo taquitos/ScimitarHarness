@@ -32,6 +32,7 @@ typedef enum {
     SCIM_UI_WORKING,
     SCIM_UI_THINKING,
     SCIM_UI_STREAMING,
+    SCIM_UI_TOOL,
     SCIM_UI_COMPACTING,
     SCIM_UI_NAMING,
     SCIM_UI_ERROR
@@ -44,18 +45,35 @@ typedef void (*ScimitarCompactCallback)(uint32_t beforeTokens, uint32_t afterTok
                                         Boolean ok, const char *errMsg,
                                         Boolean autoTriggered, void *ctx);
 typedef void (*ScimitarTitleCallback)(const char *title, void *ctx);
+typedef Boolean (*ScimitarToolCallback)(const char *toolName, const char *argsJSON,
+                                        char *resultOut, short resultCap, void *ctx);
 
-#define SCIM_MAX_HISTORY     12
+#define SCIM_MAX_HISTORY     16
 #define SCIM_MAX_MSG_LEN     1280
 #define SCIM_REQ_BUF_SIZE    16384
 #define SCIM_LINE_BUF_SIZE   4096
 #define SCIM_RX_CHUNK_SIZE   1024
 #define SCIM_STREAM_BUF_SIZE 8192
 
+#define SCIM_MAX_TOOL_CALLS  4
+#define SCIM_TOOL_ID_MAX     40
+#define SCIM_TOOL_NAME_MAX   32
+#define SCIM_TOOL_ARGS_MAX   512
+
 typedef struct {
-    char role[12];
-    char text[SCIM_MAX_MSG_LEN];
+    char    role[12];
+    char    toolCallId[SCIM_TOOL_ID_MAX];
+    char    toolName[SCIM_TOOL_NAME_MAX];
+    uint8_t toolGroup;
+    char    text[SCIM_MAX_MSG_LEN];
 } ScimitarMessage;
+
+typedef struct {
+    char    id[SCIM_TOOL_ID_MAX];
+    char    name[SCIM_TOOL_NAME_MAX];
+    char    args[SCIM_TOOL_ARGS_MAX];
+    short   argsLen;
+} ScimitarPendingTool;
 
 /* Per-chat exportable/importable conversation & token state */
 typedef struct {
@@ -109,7 +127,7 @@ typedef struct {
     char            curReply[SCIM_MAX_MSG_LEN];
     short           curReplyLen;
 
-    /* Harness prompt injection + context/compaction/naming tracking */
+    /* Harness prompt injection + context/compaction/naming/tool tracking */
     Boolean         needsHarnessPrompt;
     Boolean         compactAutoTriggered;
     Boolean         hasPendingPrompt;
@@ -122,11 +140,19 @@ typedef struct {
     uint32_t        compactBeforeTokens;
     uint16_t        compactionCount;
 
+    /* Streaming tool_calls accumulator + multi-step agent loop state */
+    ScimitarPendingTool pendingTools[SCIM_MAX_TOOL_CALLS];
+    short               pendingToolCount;
+    Boolean             finishReasonToolCalls;
+    uint8_t             agentTurn;
+    uint8_t             nextToolGroup;
+
     ScimitarStateCallback   onState;
     ScimitarTokenCallback   onToken;
     ScimitarDoneCallback    onDone;
     ScimitarCompactCallback onCompacted;
     ScimitarTitleCallback   onTitle;
+    ScimitarToolCallback    onToolCall;
     void                   *cbCtx;
 } ScimitarClient;
 
@@ -136,7 +162,8 @@ void    Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
                       ScimitarTokenCallback onToken,
                       ScimitarDoneCallback onDone,
                       ScimitarCompactCallback onCompacted,
-                      ScimitarTitleCallback onTitle, void *ctx);
+                      ScimitarTitleCallback onTitle,
+                      ScimitarToolCallback onToolCall, void *ctx);
 void    Scimitar_ClearHistory(ScimitarClient *c);
 void    Scimitar_ExportHistory(const ScimitarClient *c, ScimitarHistoryState *out);
 void    Scimitar_ImportHistory(ScimitarClient *c, const ScimitarHistoryState *in);

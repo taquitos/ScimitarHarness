@@ -138,20 +138,67 @@ resource 'DITL' (129) {
         EditText { enabled, "75" };
 
         /* 21-22: System Prompt */
-        { 94, 12, 110, 546 },
+        { 116, 12, 132, 546 },
         StaticText { disabled, "System Prompt (leave blank to omit):" };
-        { 113, 12, 171, 546 },
+        { 135, 12, 183, 546 },
         EditText { enabled, "" };
 
         /* 23-24: Harness Prompt */
-        { 179, 12, 195, 546 },
+        { 190, 12, 206, 546 },
         StaticText { disabled, "Harness Prompt (1st msg & after compaction):" };
-        { 198, 12, 276, 546 },
+        { 209, 12, 279, 546 },
         EditText { enabled, "" };
 
         /* 25: Hint */
         { 292, 12, 308, 368 },
-        StaticText { disabled, "Max tok: 0=auto | Compact %: 0=off, 10-95=auto." }
+        StaticText { disabled, "Max tok: 0=auto | Compact %: 0=off, 10-95=auto." };
+
+        /* 26-29: Tool calling settings row */
+        { 94, 12, 110, 166 },
+        CheckBox { enabled, "Enable Mac Tools" };
+
+        { 94, 174, 110, 244 },
+        StaticText { disabled, "Max turns:" };
+        { 92, 248, 110, 284 },
+        EditText { enabled, "6" };
+
+        { 94, 296, 110, 488 },
+        CheckBox { enabled, "Auto-approve writes" }
+    }
+};
+
+/* Tool Approval modal dialog for mutating tools (424x184) */
+resource 'DLOG' (130) {
+    { 76, 108, 260, 532 },
+    dBoxProc, visible, noGoAway, 0, 130, "Tool Approval",
+    noAutoCenter
+};
+
+resource 'DITL' (130) {
+    {
+        /* 1: Allow Once (default) */
+        { 150, 314, 170, 412 },
+        Button { enabled, "Allow Once" };
+
+        /* 2: Deny */
+        { 150, 12, 170, 92 },
+        Button { enabled, "Deny" };
+
+        /* 3: Allow Session */
+        { 150, 188, 170, 302 },
+        Button { enabled, "Allow Session" };
+
+        /* 4: Header */
+        { 12, 14, 30, 410 },
+        StaticText { disabled, "Allow ScimitarHarness to run this Mac tool?" };
+
+        /* 5: Tool summary */
+        { 36, 14, 58, 410 },
+        StaticText { disabled, "" };
+
+        /* 6: Arguments / preview */
+        { 64, 14, 138, 410 },
+        StaticText { disabled, "" }
     }
 };
 

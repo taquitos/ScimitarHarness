@@ -22,6 +22,9 @@ typedef struct {
     uint32_t maxTokens;      /* 0 = omit (server default), or 16..1000000 */
     uint32_t contextWindow;
     uint8_t  autoCompactPct; /* 0 = off, 10..95 = % threshold */
+    Boolean  toolsEnabled;
+    Boolean  autoApproveWrites;
+    uint8_t  maxAgentTurns;  /* 1..20 */
     char     systemPrompt[PREFS_SYSTEM_MAX];
     char     harnessPrompt[PREFS_HARNESS_MAX];
 } ScimitarPrefs;

@@ -12,6 +12,7 @@ typedef enum {
     CHAT_ROLE_SYSTEM = 0,
     CHAT_ROLE_USER,
     CHAT_ROLE_ASSISTANT,
+    CHAT_ROLE_TOOL,
     CHAT_ROLE_ERROR
 } ChatRole;
 

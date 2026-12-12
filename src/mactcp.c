@@ -1,4 +1,5 @@
 #include "mactcp.h"
+#include "tools.h"
 
 #include <Memory.h>
 #include <stddef.h>
@@ -190,20 +191,42 @@ static void DestroyStream(ScimitarClient *c)
     c->state = SCIM_IDLE;
 }
 
-static void PushHistory(ScimitarClient *c, const char *role, const char *text)
+static void PushHistoryEx(ScimitarClient *c, const char *role,
+                          const char *toolCallId, const char *toolName,
+                          uint8_t toolGroup, const char *text)
 {
     short idx;
-    if (!text || !text[0]) return;
-    if (c->historyCount >= SCIM_MAX_HISTORY) {
+    if (!role || !role[0]) return;
+    if (!text) text = "";
+    if (!text[0] && (!toolName || !toolName[0])) return;
+
+    while (c->historyCount >= SCIM_MAX_HISTORY) {
         memmove(&c->history[0], &c->history[1],
                 sizeof(ScimitarMessage) * (SCIM_MAX_HISTORY - 1));
         c->historyCount = SCIM_MAX_HISTORY - 1;
+        /* Never leave an orphaned tool response at index 0 */
+        while (c->historyCount > 0 && strcmp(c->history[0].role, "tool") == 0) {
+            memmove(&c->history[0], &c->history[1],
+                    sizeof(ScimitarMessage) * (c->historyCount - 1));
+            c->historyCount--;
+        }
     }
     idx = c->historyCount++;
+    memset(&c->history[idx], 0, sizeof(c->history[idx]));
     strncpy(c->history[idx].role, role, sizeof(c->history[idx].role) - 1);
-    c->history[idx].role[sizeof(c->history[idx].role) - 1] = '\0';
+    if (toolCallId && toolCallId[0]) {
+        strncpy(c->history[idx].toolCallId, toolCallId, sizeof(c->history[idx].toolCallId) - 1);
+    }
+    if (toolName && toolName[0]) {
+        strncpy(c->history[idx].toolName, toolName, sizeof(c->history[idx].toolName) - 1);
+    }
+    c->history[idx].toolGroup = toolGroup;
     strncpy(c->history[idx].text, text, sizeof(c->history[idx].text) - 1);
-    c->history[idx].text[sizeof(c->history[idx].text) - 1] = '\0';
+}
+
+static void PushHistory(ScimitarClient *c, const char *role, const char *text)
+{
+    PushHistoryEx(c, role, NULL, NULL, 0, text);
 }
 
 static void AppendJSONString(char *dst, short cap, short *pos, const char *src)
@@ -312,6 +335,11 @@ static Boolean BuildHTTPRequest(ScimitarClient *c)
         AppendJSONString(sHttpBody, cap, &bpos, c->prefs.reasoningEffort);
     }
 
+    if (c->prefs.toolsEnabled) {
+        AppendLiteral(sHttpBody, cap, &bpos, ",\"tools\":");
+        AppendLiteral(sHttpBody, cap, &bpos, Tools_GetOpenAISchemaJSON());
+    }
+
     AppendLiteral(sHttpBody, cap, &bpos, ",\"messages\":[");
 
     if (c->prefs.systemPrompt[0]) {
@@ -323,11 +351,43 @@ static Boolean BuildHTTPRequest(ScimitarClient *c)
 
     for (i = 0; i < c->historyCount; i++) {
         if (!firstMsg) AppendLiteral(sHttpBody, cap, &bpos, ",");
-        AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":");
-        AppendJSONString(sHttpBody, cap, &bpos, c->history[i].role);
-        AppendLiteral(sHttpBody, cap, &bpos, ",\"content\":");
-        AppendJSONString(sHttpBody, cap, &bpos, c->history[i].text);
-        AppendLiteral(sHttpBody, cap, &bpos, "}");
+        if (strcmp(c->history[i].role, "assistant") == 0 && c->history[i].toolName[0]) {
+            uint8_t grp = c->history[i].toolGroup;
+            Boolean firstCall = true;
+            AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[");
+            while (i < c->historyCount &&
+                   strcmp(c->history[i].role, "assistant") == 0 &&
+                   c->history[i].toolName[0] &&
+                   c->history[i].toolGroup == grp) {
+                if (!firstCall) AppendLiteral(sHttpBody, cap, &bpos, ",");
+                AppendLiteral(sHttpBody, cap, &bpos, "{\"id\":");
+                AppendJSONString(sHttpBody, cap, &bpos,
+                                 c->history[i].toolCallId[0] ? c->history[i].toolCallId : "call_1");
+                AppendLiteral(sHttpBody, cap, &bpos, ",\"type\":\"function\",\"function\":{\"name\":");
+                AppendJSONString(sHttpBody, cap, &bpos, c->history[i].toolName);
+                AppendLiteral(sHttpBody, cap, &bpos, ",\"arguments\":");
+                AppendJSONString(sHttpBody, cap, &bpos,
+                                 c->history[i].text[0] ? c->history[i].text : "{}");
+                AppendLiteral(sHttpBody, cap, &bpos, "}}");
+                firstCall = false;
+                i++;
+            }
+            i--; /* Compensate for loop increment */
+            AppendLiteral(sHttpBody, cap, &bpos, "]}");
+        } else if (strcmp(c->history[i].role, "tool") == 0) {
+            AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":\"tool\",\"tool_call_id\":");
+            AppendJSONString(sHttpBody, cap, &bpos,
+                             c->history[i].toolCallId[0] ? c->history[i].toolCallId : "call_1");
+            AppendLiteral(sHttpBody, cap, &bpos, ",\"content\":");
+            AppendJSONString(sHttpBody, cap, &bpos, c->history[i].text);
+            AppendLiteral(sHttpBody, cap, &bpos, "}");
+        } else {
+            AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":");
+            AppendJSONString(sHttpBody, cap, &bpos, c->history[i].role);
+            AppendLiteral(sHttpBody, cap, &bpos, ",\"content\":");
+            AppendJSONString(sHttpBody, cap, &bpos, c->history[i].text);
+            AppendLiteral(sHttpBody, cap, &bpos, "}");
+        }
         firstMsg = false;
     }
     AppendLiteral(sHttpBody, cap, &bpos, "]}");
@@ -349,9 +409,19 @@ static Boolean BuildCompactRequest(ScimitarClient *c)
 
     AppendLiteral(sCompactTranscript, tcap, &tpos, "Conversation to compact:\r\r");
     for (i = 0; i < c->historyCount; i++) {
-        AppendLiteral(sCompactTranscript, tcap, &tpos,
-                      (strcmp(c->history[i].role, "assistant") == 0) ? "Assistant: " : "User: ");
-        AppendLiteral(sCompactTranscript, tcap, &tpos, c->history[i].text);
+        if (strcmp(c->history[i].role, "assistant") == 0 && c->history[i].toolName[0]) {
+            AppendLiteral(sCompactTranscript, tcap, &tpos, "Assistant called tool ");
+            AppendLiteral(sCompactTranscript, tcap, &tpos, c->history[i].toolName);
+            AppendLiteral(sCompactTranscript, tcap, &tpos, ": ");
+            AppendLiteral(sCompactTranscript, tcap, &tpos, c->history[i].text);
+        } else if (strcmp(c->history[i].role, "tool") == 0) {
+            AppendLiteral(sCompactTranscript, tcap, &tpos, "Tool result: ");
+            AppendLiteral(sCompactTranscript, tcap, &tpos, c->history[i].text);
+        } else {
+            AppendLiteral(sCompactTranscript, tcap, &tpos,
+                          (strcmp(c->history[i].role, "assistant") == 0) ? "Assistant: " : "User: ");
+            AppendLiteral(sCompactTranscript, tcap, &tpos, c->history[i].text);
+        }
         AppendLiteral(sCompactTranscript, tcap, &tpos, "\r\r");
     }
     AppendLiteral(sCompactTranscript, tcap, &tpos,
@@ -622,6 +692,155 @@ static void NotifyState(ScimitarClient *c, ScimitarUIState st, uint32_t metric)
     }
 }
 
+static void DecodeJSONStringAppend(const char *valStart, char *dst, short cap, short *lenPtr)
+{
+    const char *p;
+    short n;
+    if (!valStart || *valStart != '"' || !dst || !lenPtr) return;
+    n = *lenPtr;
+    p = valStart + 1;
+    while (*p && *p != '"' && n < cap - 1) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            switch (*p) {
+            case '"':  dst[n++] = '"'; p++; break;
+            case '\\': dst[n++] = '\\'; p++; break;
+            case '/':  dst[n++] = '/'; p++; break;
+            case 'n':  dst[n++] = '\n'; p++; break;
+            case 'r':  dst[n++] = '\r'; p++; break;
+            case 't':  dst[n++] = '\t'; p++; break;
+            case 'u':
+                if (p[1] && p[2] && p[3] && p[4]) {
+                    int h0 = HexVal(p[1]), h1 = HexVal(p[2]),
+                        h2 = HexVal(p[3]), h3 = HexVal(p[4]);
+                    if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0) {
+                        uint32_t cp = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);
+                        if (cp >= 0x20 && cp < 0x7F) dst[n++] = (char)cp;
+                        else dst[n++] = ' ';
+                    }
+                    p += 5;
+                } else {
+                    p++;
+                }
+                break;
+            default:
+                dst[n++] = *p++;
+                break;
+            }
+        } else {
+            dst[n++] = *p++;
+        }
+    }
+    dst[n] = '\0';
+    *lenPtr = n;
+}
+
+static const char *FindJSONKeyInRange(const char *start, const char *end, const char *key)
+{
+    size_t klen = strlen(key);
+    const char *p = start;
+    Boolean inStr = false;
+    while (p < end && *p) {
+        if (*p == '"') {
+            if (!inStr) {
+                const char *q = p + 1;
+                if (q + klen < end && strncmp(q, key, klen) == 0 && q[klen] == '"') {
+                    const char *after = q + klen + 1;
+                    while (after < end && (*after == ' ' || *after == '\t')) after++;
+                    if (after < end && *after == ':') {
+                        after++;
+                        while (after < end && (*after == ' ' || *after == '\t')) after++;
+                        return after;
+                    }
+                }
+                inStr = true;
+            } else {
+                inStr = false;
+            }
+            p++;
+        } else if (inStr && *p == '\\' && p + 1 < end) {
+            p += 2;
+        } else {
+            p++;
+        }
+    }
+    return NULL;
+}
+
+static void ParseToolCallsDelta(ScimitarClient *c, const char *tcArray)
+{
+    const char *p = tcArray;
+    if (!p || *p != '[') return;
+    p++;
+
+    while (*p) {
+        const char *objStart;
+        const char *objEnd;
+        int depth = 0;
+        Boolean inStr = false;
+
+        while (*p && *p != '{' && *p != ']') p++;
+        if (*p != '{') break;
+        objStart = p;
+
+        while (*p) {
+            if (*p == '"') {
+                inStr = !inStr;
+                p++;
+            } else if (inStr && *p == '\\' && p[1]) {
+                p += 2;
+            } else if (!inStr && *p == '{') {
+                depth++;
+                p++;
+            } else if (!inStr && *p == '}') {
+                depth--;
+                p++;
+                if (depth == 0) break;
+            } else {
+                p++;
+            }
+        }
+        objEnd = p;
+
+        {
+            uint32_t idxU = 0;
+            short idx = 0;
+            const char *v;
+            ScimitarPendingTool *pt;
+
+            if (ParseJSONUint32(FindJSONKeyInRange(objStart + 1, objEnd, "index"), &idxU)) {
+                idx = (short)idxU;
+            }
+            if (idx < 0 || idx >= SCIM_MAX_TOOL_CALLS) continue;
+            if (idx + 1 > c->pendingToolCount) {
+                c->pendingToolCount = (short)(idx + 1);
+            }
+            pt = &c->pendingTools[idx];
+
+            v = FindJSONKeyInRange(objStart + 1, objEnd, "id");
+            if (v && *v == '"' && v[1] != '"') {
+                short idLen = 0;
+                pt->id[0] = '\0';
+                DecodeJSONStringAppend(v, pt->id, (short)sizeof(pt->id), &idLen);
+            }
+
+            v = FindJSONKeyInRange(objStart + 1, objEnd, "name");
+            if (v && *v == '"' && v[1] != '"') {
+                short nLen = (short)strlen(pt->name);
+                DecodeJSONStringAppend(v, pt->name, (short)sizeof(pt->name), &nLen);
+            }
+
+            v = FindJSONKeyInRange(objStart + 1, objEnd, "arguments");
+            if (v && *v == '"') {
+                DecodeJSONStringAppend(v, pt->args, (short)sizeof(pt->args), &pt->argsLen);
+            }
+
+            c->gotAnyToken = true;
+            NotifyState(c, SCIM_UI_TOOL, (uint32_t)c->pendingToolCount);
+        }
+    }
+}
+
 static void HandleSSELine(ScimitarClient *c, const char *line)
 {
     const char *p = line;
@@ -658,8 +877,24 @@ static void HandleSSELine(ScimitarClient *c, const char *line)
         }
     }
 
+    /* Detect finish_reason: "tool_calls" */
+    {
+        const char *fr = FindJSONKey(p, "finish_reason");
+        if (fr && strncmp(fr, "\"tool_calls\"", 12) == 0) {
+            c->finishReasonToolCalls = true;
+        }
+    }
+
     delta = FindJSONKey(p, "delta");
     if (!delta || *delta != '{') return;
+
+    /* Accumulate streamed OpenAI delta.tool_calls when in chat mode */
+    if (c->activeOp == SCIM_OP_CHAT) {
+        const char *tc = FindJSONKey(delta + 1, "tool_calls");
+        if (tc && *tc == '[') {
+            ParseToolCallsDelta(c, tc);
+        }
+    }
 
     /* Detect reasoning / thinking tokens before or alongside content */
     reasoning = FindJSONKey(delta + 1, "reasoning_content");
@@ -871,6 +1106,9 @@ static Boolean OpenPreparedRequest(ScimitarClient *c, ip_addr remoteIP,
     c->utf8Need = 0;
     c->curReplyLen = 0;
     c->curReply[0] = '\0';
+    c->pendingToolCount = 0;
+    c->finishReasonToolCalls = false;
+    memset(c->pendingTools, 0, sizeof(c->pendingTools));
 
     memset(&c->pb, 0, sizeof(c->pb));
     c->pb.ioCRefNum = c->ippRefNum;
@@ -984,6 +1222,83 @@ static void FinishStream(ScimitarClient *c, Boolean ok, const char *errMsg)
         return;
     }
 
+    /* Multi-step agent tool-calling loop */
+    if (ok && c->activeOp == SCIM_OP_CHAT && c->pendingToolCount > 0) {
+        static ScimitarPendingTool execTools[SCIM_MAX_TOOL_CALLS];
+        static char toolResult[SCIM_MAX_MSG_LEN];
+        short nTools = c->pendingToolCount;
+        short ti;
+        uint8_t grp;
+        uint8_t maxTurns = c->prefs.maxAgentTurns ? c->prefs.maxAgentTurns : 6;
+        ip_addr remoteIP;
+        char errBuf[128];
+
+        if (nTools > SCIM_MAX_TOOL_CALLS) nTools = SCIM_MAX_TOOL_CALLS;
+        memcpy(execTools, c->pendingTools, sizeof(execTools));
+        c->pendingToolCount = 0;
+        c->finishReasonToolCalls = false;
+
+        ResetStreamConn(c, false);
+
+        grp = ++c->nextToolGroup;
+        if (grp == 0) grp = ++c->nextToolGroup;
+
+        /* Ensure every tool call has a valid ID & JSON object args */
+        for (ti = 0; ti < nTools; ti++) {
+            if (!execTools[ti].name[0]) continue;
+            if (!execTools[ti].id[0]) {
+                snprintf(execTools[ti].id, sizeof(execTools[ti].id),
+                         "call_%u_%d", (unsigned)grp, (int)(ti + 1));
+            }
+            if (!execTools[ti].args[0]) {
+                strncpy(execTools[ti].args, "{}", sizeof(execTools[ti].args) - 1);
+            }
+            PushHistoryEx(c, "assistant", execTools[ti].id, execTools[ti].name,
+                          grp, execTools[ti].args);
+        }
+
+        /* Execute each tool locally and append role:"tool" results */
+        for (ti = 0; ti < nTools; ti++) {
+            if (!execTools[ti].name[0]) continue;
+            toolResult[0] = '\0';
+            NotifyState(c, SCIM_UI_TOOL, (uint32_t)(ti + 1));
+            if (c->onToolCall) {
+                c->onToolCall(execTools[ti].name, execTools[ti].args,
+                              toolResult, (short)sizeof(toolResult), c->cbCtx);
+            } else {
+                snprintf(toolResult, sizeof(toolResult), "Error: tool runner unavailable.");
+            }
+            if (!toolResult[0]) {
+                strncpy(toolResult, "(ok)", sizeof(toolResult) - 1);
+            }
+            PushHistoryEx(c, "tool", execTools[ti].id, NULL, grp, toolResult);
+        }
+
+        c->agentTurn++;
+        if (c->agentTurn >= maxTurns) {
+            NotifyState(c, SCIM_UI_READY, c->usedTokens);
+            if (c->onDone) {
+                c->onDone(false, "Stopped: reached max agent tool turns.", c->cbCtx);
+            }
+            return;
+        }
+
+        c->hasServerUsage = false;
+        c->baseTokens = EstimateContextTokens(c);
+        c->usedTokens = c->baseTokens;
+
+        if (!Scimitar_ParseIPv4(c->prefs.host, &remoteIP) ||
+            !BuildHTTPRequest(c) ||
+            !OpenPreparedRequest(c, remoteIP, SCIM_OP_CHAT, SCIM_UI_WORKING,
+                                 errBuf, sizeof(errBuf))) {
+            NotifyState(c, SCIM_UI_ERROR, 0);
+            if (c->onDone) {
+                c->onDone(false, errBuf[0] ? errBuf : "Failed to send tool result.", c->cbCtx);
+            }
+        }
+        return;
+    }
+
     /* Normal chat turn completion */
     if (ok && c->curReplyLen > 0) {
         PushHistory(c, "assistant", c->curReply);
@@ -1009,7 +1324,8 @@ void Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
                    ScimitarTokenCallback onToken,
                    ScimitarDoneCallback onDone,
                    ScimitarCompactCallback onCompacted,
-                   ScimitarTitleCallback onTitle, void *ctx)
+                   ScimitarTitleCallback onTitle,
+                   ScimitarToolCallback onToolCall, void *ctx)
 {
     memset(c, 0, sizeof(*c));
     c->prefs = *prefs;
@@ -1021,6 +1337,7 @@ void Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
     c->onDone = onDone;
     c->onCompacted = onCompacted;
     c->onTitle = onTitle;
+    c->onToolCall = onToolCall;
     c->cbCtx = ctx;
     c->usedTokens = EstimateContextTokens(c);
 }
@@ -1092,6 +1409,7 @@ static Boolean StartChatInternal(ScimitarClient *c, const char *prompt,
     }
 
     PushHistory(c, "user", msgToPush);
+    c->agentTurn = 0;
     c->hasServerUsage = false;
     c->baseTokens = EstimateContextTokens(c);
     c->usedTokens = c->baseTokens;

@@ -148,10 +148,12 @@ static Boolean ShowPendingBubble(const ChatView *cv)
     if (cv->uiState != SCIM_UI_CONNECTING &&
         cv->uiState != SCIM_UI_WORKING &&
         cv->uiState != SCIM_UI_THINKING &&
+        cv->uiState != SCIM_UI_TOOL &&
         cv->uiState != SCIM_UI_COMPACTING) {
         return false;
     }
     if (cv->uiState != SCIM_UI_COMPACTING &&
+        cv->uiState != SCIM_UI_TOOL &&
         cv->activeAssistantIdx >= 0 &&
         cv->bubbles[cv->activeAssistantIdx].textLen > 0) {
         return false;
@@ -178,7 +180,8 @@ static void ReflowAll(ChatView *cv)
         if (b->layoutDirty) {
             LayoutBubble(b);
         }
-        if (b->role == CHAT_ROLE_USER || b->role == CHAT_ROLE_ASSISTANT) {
+        if (b->role == CHAT_ROLE_USER || b->role == CHAT_ROLE_ASSISTANT ||
+            b->role == CHAT_ROLE_TOOL) {
             y += kLabelHeight;
         }
         b->topY = (short)y;
@@ -359,6 +362,27 @@ static void DrawCompactIcon(short cx, short cy, uint16_t frame)
     PaintRect(&core);
 }
 
+/* Draw animated spinning teal gear/diamond icon for tool execution */
+static void DrawToolIcon(short cx, short cy, uint16_t frame)
+{
+    Rect r;
+    short phase = (short)(frame & 3);
+    SetRect(&r, (short)(cx - 4), (short)(cy - 4), (short)(cx + 5), (short)(cy + 5));
+    SetForeRGB(24, 140, 120);
+    FrameOval(&r);
+    SetForeRGB(18, 118, 102);
+    if (phase == 0 || phase == 2) {
+        MoveTo((short)(cx - 6), cy); LineTo((short)(cx + 6), cy);
+        MoveTo(cx, (short)(cy - 6)); LineTo(cx, (short)(cy + 6));
+    } else {
+        MoveTo((short)(cx - 4), (short)(cy - 4)); LineTo((short)(cx + 4), (short)(cy + 4));
+        MoveTo((short)(cx - 4), (short)(cy + 4)); LineTo((short)(cx + 4), (short)(cy - 4));
+    }
+    SetRect(&r, (short)(cx - 2), (short)(cy - 2), (short)(cx + 3), (short)(cy + 3));
+    SetForeRGB(220, 248, 240);
+    PaintOval(&r);
+}
+
 static void FormatTokShort(uint32_t n, char *out, size_t cap)
 {
     if (n < 1000u) {
@@ -405,6 +429,9 @@ static void DrawPendingBubble(const ChatView *cv, short localTopY)
     if (cv->uiState == SCIM_UI_THINKING) {
         DrawString("\pAssistant (thinking)");
         bw = 186;
+    } else if (cv->uiState == SCIM_UI_TOOL) {
+        DrawString("\pMac Tool");
+        bw = 186;
     } else if (cv->uiState == SCIM_UI_COMPACTING) {
         DrawString("\pScimitarHarness (compacting)");
         bw = 204;
@@ -414,7 +441,24 @@ static void DrawPendingBubble(const ChatView *cv, short localTopY)
 
     SetRect(&bRect, bx, localTopY, (short)(bx + bw), (short)(localTopY + bh));
 
-    if (cv->uiState == SCIM_UI_COMPACTING) {
+    if (cv->uiState == SCIM_UI_TOOL) {
+        DrawBubbleBox(&bRect, false, 230, 246, 240, 68, 152, 134);
+        DrawToolIcon((short)(bRect.left + 20), (short)(bRect.top + bh / 2), cv->animFrame);
+
+        snprintf(label, sizeof(label), "Running tool%.*s",
+                 (int)((cv->animFrame / 2) % 4), "...");
+        TextFont(kFontGeneva);
+        TextSize(kBubbleFontSize);
+        SetForeRGB(20, 92, 78);
+        MoveTo((short)(bRect.left + 36), (short)(bRect.top + 21));
+        {
+            size_t n = strlen(label);
+            if (n > 60) n = 60;
+            pstr[0] = (unsigned char)n;
+            memcpy(pstr + 1, label, n);
+            DrawString(pstr);
+        }
+    } else if (cv->uiState == SCIM_UI_COMPACTING) {
         DrawBubbleBox(&bRect, false, 240, 236, 255, 118, 96, 192);
         DrawCompactIcon((short)(bRect.left + 20), (short)(bRect.top + bh / 2), cv->animFrame);
 
@@ -589,8 +633,9 @@ static void RenderChatContents(ChatView *cv, short viewW, short viewH)
                 }
             }
         } else {
-            /* Assistant or Error bubble on the LEFT */
+            /* Assistant, Tool, or Error bubble on the LEFT */
             Boolean isErr = (b->role == CHAT_ROLE_ERROR);
+            Boolean isTool = (b->role == CHAT_ROLE_TOOL);
             short bx = kMarginX;
             SetRect(&bRect, bx, localTop, (short)(bx + b->bubbleW), (short)(localTop + b->bubbleH));
 
@@ -598,14 +643,23 @@ static void RenderChatContents(ChatView *cv, short viewW, short viewH)
                 TextFont(kFontGeneva);
                 TextSize(kLabelFontSize);
                 TextFace(0);
-                SetForeRGB(108, 118, 132);
-                MoveTo((short)(bRect.left + 4), (short)(localTop - 3));
-                DrawString("\pAssistant");
+                if (isTool) {
+                    SetForeRGB(38, 126, 108);
+                    MoveTo((short)(bRect.left + 4), (short)(localTop - 3));
+                    DrawString("\pTool");
+                } else {
+                    SetForeRGB(108, 118, 132);
+                    MoveTo((short)(bRect.left + 4), (short)(localTop - 3));
+                    DrawString("\pAssistant");
+                }
             }
 
             if (isErr) {
                 DrawBubbleBox(&bRect, false, 255, 236, 236, 196, 60, 60);
                 SetForeRGB(150, 24, 24);
+            } else if (isTool) {
+                DrawBubbleBox(&bRect, false, 232, 246, 242, 76, 152, 134);
+                SetForeRGB(20, 74, 62);
             } else {
                 DrawBubbleBox(&bRect, false, 230, 234, 242, 148, 158, 176);
                 SetForeRGB(18, 22, 28);
@@ -725,6 +779,11 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
         break;
     }
 
+    case SCIM_UI_TOOL: {
+        DrawToolIcon(12, cy, cv->animFrame);
+        break;
+    }
+
     case SCIM_UI_COMPACTING: {
         DrawCompactIcon(12, cy, cv->animFrame);
         break;
@@ -755,6 +814,8 @@ static void RenderStatusContents(const ChatView *cv, short w, short h)
         SetForeRGB(168, 28, 28);
     } else if (cv->uiState == SCIM_UI_THINKING || cv->uiState == SCIM_UI_NAMING) {
         SetForeRGB(140, 88, 0);
+    } else if (cv->uiState == SCIM_UI_TOOL) {
+        SetForeRGB(20, 108, 92);
     } else if (cv->uiState == SCIM_UI_COMPACTING) {
         SetForeRGB(82, 60, 162);
     } else if (cv->uiState == SCIM_UI_STREAMING) {

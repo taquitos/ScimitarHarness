@@ -8,6 +8,15 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
 
 ## Features
 
+- **Classic Macintosh Tool Calling & Multi-Step Agent Loop (`src/tools.c`, `src/mactcp.c`)**:
+  - Streams OpenAI `delta.tool_calls` (including parallel tool calls), executes native 68k Macintosh tools locally, displays compact teal inline **Tool** cards + an animated spinning gear indicator, and feeds `role: "tool"` results back into the LLM up to a configurable `max_turns` cap (`1–20`).
+  - Built-in classic Mac tools:
+    - `get_mac_info` — current Mac local date/time, Mac OS version (`Gestalt`), free app/temp RAM, and mounted volumes.
+    - `list_files` — lists mounted volumes or classic HFS folder contents with sizes and 4-char Mac file types.
+    - `read_file` — reads plain text from any classic Mac HFS path.
+    - `write_file` — creates/appends SimpleText (`ttxt`/`TEXT`) files on the Mac disk with native `\r` line endings.
+    - `read_clipboard` / `write_clipboard` — reads from or writes to the classic Mac Clipboard (`Scrap Manager`).
+  - **Tool Approval dialog (`DLOG 130`)**: mutating tools (`write_file`, `write_clipboard`) prompt **Allow Once / Allow Session / Deny** unless **Auto-approve writes** is checked in **Settings...**.
 - **Multiple independent chats with LLM auto-naming (`src/chatstore.c`, `src/chatview.c`)**:
   - Left-hand Platinum **Chats** sidebar (`+ New` button or `File → New Chat` / `⌘N`, up to 8 concurrent chats stored in Mac OS Temporary Memory via `TempNewHandle`).
   - After the first exchange in a new chat, the LLM automatically generates a concise **5–8 word title** describing the initial prompt (displayed in both the sidebar and the window title bar).
@@ -35,8 +44,9 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
   - Model ID
   - Optional Bearer API key
   - Optional `reasoning_effort` parameter (omitted when blank)
-  - `max_tokens` limit
+  - `max_tokens` limit (`0` = omit / server default, or `16–1,000,000`)
   - `context_window` size & `compact_pct` auto-compaction threshold (`0` = off, `10–95%`)
+  - `tools` enable toggle, `max_turns` agent loop cap (`1–20`), and `auto_approve_writes` toggle
   - Custom system prompt & harness prompt
 - **Optional LAN HTTP/HTTPS relay (`relay/scimitar_relay.py`)**: zero-dependency Python 3 bridge so classic 68k Macs without modern TLS (or without storing API keys on the Mac) can talk to HTTPS APIs, authenticated backends, or loopback SSH tunnels.
 

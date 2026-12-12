@@ -67,6 +67,9 @@ void Prefs_SetDefaults(ScimitarPrefs *p)
     p->maxTokens = 512;
     p->contextWindow = 32768;
     p->autoCompactPct = 75;
+    p->toolsEnabled = true;
+    p->autoApproveWrites = false;
+    p->maxAgentTurns = 6;
     strncpy(p->systemPrompt,
             "You are a helpful assistant running inside a classic Macintosh app. "
             "Reply in concise plain text without markdown formatting.",
@@ -153,6 +156,13 @@ static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
     } else if (strcmp(key, "compact_pct") == 0) {
         long v = strtol(val, NULL, 10);
         if (v == 0 || (v >= 10 && v <= 95)) p->autoCompactPct = (uint8_t)v;
+    } else if (strcmp(key, "tools") == 0) {
+        p->toolsEnabled = (strtol(val, NULL, 10) != 0);
+    } else if (strcmp(key, "auto_approve_writes") == 0) {
+        p->autoApproveWrites = (strtol(val, NULL, 10) != 0);
+    } else if (strcmp(key, "max_turns") == 0) {
+        long v = strtol(val, NULL, 10);
+        if (v >= 1 && v <= 20) p->maxAgentTurns = (uint8_t)v;
     } else if (strcmp(key, "system_prompt") == 0) {
         DecodeEscapedValue(val, p->systemPrompt, sizeof(p->systemPrompt));
     } else if (strcmp(key, "harness_prompt") == 0) {
@@ -238,6 +248,9 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         "max_tokens=%lu\r"
         "context_window=%lu\r"
         "compact_pct=%u\r"
+        "tools=%u\r"
+        "auto_approve_writes=%u\r"
+        "max_turns=%u\r"
         "system_prompt=%s\r"
         "harness_prompt=%s\r",
         p->host,
@@ -249,6 +262,9 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         (unsigned long)p->maxTokens,
         (unsigned long)p->contextWindow,
         (unsigned)p->autoCompactPct,
+        (unsigned)(p->toolsEnabled ? 1 : 0),
+        (unsigned)(p->autoApproveWrites ? 1 : 0),
+        (unsigned)p->maxAgentTurns,
         sysEsc,
         harnEsc);
 

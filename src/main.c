@@ -23,12 +23,14 @@
 #include "mactcp.h"
 #include "chatview.h"
 #include "chatstore.h"
+#include "tools.h"
 
 /* Resource IDs */
-#define rMenuBar        128
-#define rWindow         128
-#define rAboutAlert     128
-#define rSettingsDialog 129
+#define rMenuBar          128
+#define rWindow           128
+#define rAboutAlert       128
+#define rSettingsDialog   129
+#define rToolApproveDlg   130
 
 /* Menu IDs & items */
 #define mApple          128
@@ -59,9 +61,19 @@
 #define kDlgReasoning   14
 #define kDlgMaxTokens   16
 #define kDlgCtxWindow   18
-#define kDlgCompactPct  20
-#define kDlgSystem      22
-#define kDlgHarness     24
+#define kDlgCompactPct     20
+#define kDlgSystem         22
+#define kDlgHarness        24
+#define kDlgToolsChk       26
+#define kDlgMaxTurns       28
+#define kDlgAutoApproveChk 29
+
+/* Tool Approval dialog item numbers */
+#define kApproveOnce       1
+#define kApproveDeny       2
+#define kApproveSession    3
+#define kApproveSummary    5
+#define kApproveArgs       6
 
 /* Classic Mac font & control IDs */
 #define kFontSystem     0
@@ -229,6 +241,11 @@ static void OnStateChange(ScimitarUIState st, uint32_t metric, void *ctx)
                  shortModel, (unsigned long)metric);
         ChatView_SetState(&gChatView, SCIM_UI_STREAMING, metric, buf);
         break;
+    case SCIM_UI_TOOL:
+        snprintf(buf, sizeof(buf), "Running Mac tool (%lu)...", (unsigned long)(metric ? metric : 1));
+        ChatView_SetState(&gChatView, SCIM_UI_TOOL, metric, buf);
+        UpdateSendButton(true);
+        break;
     case SCIM_UI_COMPACTING:
         if (metric > 0) {
             snprintf(buf, sizeof(buf), "Compacting context... (%lu)",
@@ -247,6 +264,103 @@ static void OnStateChange(ScimitarUIState st, uint32_t metric, void *ctx)
         /* Final error message is set in OnDone / OnCompacted */
         break;
     }
+}
+
+static void SetDlgText(DialogPtr dlg, short itemNo, const char *cstr);
+static void SetDlgCheck(DialogPtr dlg, short itemNo, Boolean checked);
+static Boolean GetDlgCheck(DialogPtr dlg, short itemNo);
+
+/* Modal classic Mac Tool Approval dialog for mutating tools */
+static Boolean PromptToolApproval(const char *toolName, const char *argsJSON)
+{
+    DialogPtr dlg;
+    short itemHit = 0;
+    char summary[160];
+    char preview[240];
+    short plen;
+
+    dlg = GetNewDialog(rToolApproveDlg, NULL, (WindowPtr)-1);
+    if (!dlg) return false;
+
+    Tools_FormatSummary(toolName, argsJSON, summary, (short)sizeof(summary));
+    SetDlgText(dlg, kApproveSummary, summary);
+
+    strncpy(preview, argsJSON ? argsJSON : "{}", sizeof(preview) - 1);
+    preview[sizeof(preview) - 1] = '\0';
+    plen = (short)strlen(preview);
+    if (plen > 220) {
+        preview[217] = '.'; preview[218] = '.'; preview[219] = '.'; preview[220] = '\0';
+    }
+    SetDlgText(dlg, kApproveArgs, preview);
+
+    do {
+        ModalDialog(NULL, &itemHit);
+    } while (itemHit != kApproveOnce && itemHit != kApproveDeny && itemHit != kApproveSession);
+
+    DisposeDialog(dlg);
+
+    if (itemHit == kApproveSession) {
+        Tools_ApproveForSession(toolName);
+        return true;
+    }
+    return (itemHit == kApproveOnce);
+}
+
+static Boolean OnToolCall(const char *toolName, const char *argsJSON,
+                          char *resultOut, short resultCap, void *ctx)
+{
+    char summary[140];
+    char card[384];
+    char snippet[180];
+    Boolean ok = false;
+    short i, j;
+    (void)ctx;
+
+    Tools_FormatSummary(toolName, argsJSON, summary, (short)sizeof(summary));
+    snprintf(card, sizeof(card), "Running %s...", summary);
+    ChatView_SetState(&gChatView, SCIM_UI_TOOL, 1, card);
+
+    /* Drop empty pending assistant placeholder so tool card appears above final reply */
+    if (gChatView.activeAssistantIdx >= 0 &&
+        gChatView.activeAssistantIdx < gChatView.bubbleCount &&
+        gChatView.bubbles[gChatView.activeAssistantIdx].textLen == 0) {
+        ChatView_EndAssistant(&gChatView, true, NULL);
+    }
+
+    if (Tools_RequiresApproval(toolName) &&
+        !gClient.prefs.autoApproveWrites &&
+        !Tools_IsSessionApproved(toolName)) {
+        if (!PromptToolApproval(toolName, argsJSON)) {
+            snprintf(resultOut, (size_t)resultCap, "User denied execution of %s.", toolName);
+            snprintf(card, sizeof(card), "%s\r[Denied by user]", summary);
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_TOOL, card);
+            ChatView_BeginAssistant(&gChatView);
+            ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+            return false;
+        }
+    }
+
+    ok = Tools_Execute(toolName, argsJSON, resultOut, resultCap);
+
+    /* Build compact 2-line preview snippet for the inline tool card */
+    for (i = 0, j = 0; resultOut[i] && j < (short)sizeof(snippet) - 4; i++) {
+        char ch = resultOut[i];
+        if (ch == '\n' || ch == '\r') {
+            if (j > 0 && snippet[j - 1] != ' ') snippet[j++] = ' ';
+        } else {
+            snippet[j++] = ch;
+        }
+    }
+    if (resultOut[i]) {
+        snippet[j++] = '.'; snippet[j++] = '.'; snippet[j++] = '.';
+    }
+    snippet[j] = '\0';
+
+    snprintf(card, sizeof(card), "%s\r-> %s", summary, snippet[0] ? snippet : "(ok)");
+    ChatView_AddBubble(&gChatView, CHAT_ROLE_TOOL, card);
+    ChatView_BeginAssistant(&gChatView);
+    ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+    return ok;
 }
 
 static void OnToken(const char *text, short len, void *ctx)
@@ -504,6 +618,25 @@ static void GetDlgText(DialogPtr dlg, short itemNo, char *dst, short dstSize)
     PToC(pstr, dst, dstSize);
 }
 
+static void SetDlgCheck(DialogPtr dlg, short itemNo, Boolean checked)
+{
+    short iType;
+    Handle hItem;
+    Rect box;
+    GetDialogItem(dlg, itemNo, &iType, &hItem, &box);
+    if (hItem) SetControlValue((ControlHandle)hItem, checked ? 1 : 0);
+}
+
+static Boolean GetDlgCheck(DialogPtr dlg, short itemNo)
+{
+    short iType;
+    Handle hItem;
+    Rect box;
+    GetDialogItem(dlg, itemNo, &iType, &hItem, &box);
+    if (!hItem) return false;
+    return (GetControlValue((ControlHandle)hItem) != 0);
+}
+
 static void DoSettingsDialog(void)
 {
     DialogPtr dlg;
@@ -533,11 +666,20 @@ static void DoSettingsDialog(void)
     SetDlgText(dlg, kDlgCompactPct, tmp);
     SetDlgText(dlg, kDlgSystem, gClient.prefs.systemPrompt);
     SetDlgText(dlg, kDlgHarness, gClient.prefs.harnessPrompt);
+    SetDlgCheck(dlg, kDlgToolsChk, gClient.prefs.toolsEnabled);
+    snprintf(tmp, sizeof(tmp), "%u", (unsigned)(gClient.prefs.maxAgentTurns ? gClient.prefs.maxAgentTurns : 6));
+    SetDlgText(dlg, kDlgMaxTurns, tmp);
+    SetDlgCheck(dlg, kDlgAutoApproveChk, gClient.prefs.autoApproveWrites);
 
     SelectDialogItemText(dlg, kDlgHost, 0, 32767);
 
     do {
         ModalDialog(NULL, &itemHit);
+        if (itemHit == kDlgToolsChk) {
+            SetDlgCheck(dlg, kDlgToolsChk, !GetDlgCheck(dlg, kDlgToolsChk));
+        } else if (itemHit == kDlgAutoApproveChk) {
+            SetDlgCheck(dlg, kDlgAutoApproveChk, !GetDlgCheck(dlg, kDlgAutoApproveChk));
+        }
     } while (itemHit != kDlgOK && itemHit != kDlgCancel);
 
     if (itemHit == kDlgOK) {
@@ -599,6 +741,12 @@ static void DoSettingsDialog(void)
         GetDlgText(dlg, kDlgHarness, tmp, (short)sizeof(tmp));
         strncpy(gClient.prefs.harnessPrompt, tmp, sizeof(gClient.prefs.harnessPrompt) - 1);
         gClient.prefs.harnessPrompt[sizeof(gClient.prefs.harnessPrompt) - 1] = '\0';
+
+        gClient.prefs.toolsEnabled = GetDlgCheck(dlg, kDlgToolsChk);
+        gClient.prefs.autoApproveWrites = GetDlgCheck(dlg, kDlgAutoApproveChk);
+        GetDlgText(dlg, kDlgMaxTurns, tmp, (short)sizeof(tmp));
+        val = strtol(tmp, NULL, 10);
+        if (val >= 1 && val <= 20) gClient.prefs.maxAgentTurns = (uint8_t)val;
 
         Prefs_Save(&gClient.prefs);
         Scimitar_RefreshContextEstimate(&gClient);
@@ -869,7 +1017,8 @@ int main(void)
     ChatView_Init(&gChatView, gWindow, &kLogFrame, &kSidebarRect, &kStatusRect, gScrollBar);
 
     loadedPrefs = Prefs_Load(&prefs);
-    Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone, OnCompacted, OnTitle, NULL);
+    Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone,
+                  OnCompacted, OnTitle, OnToolCall, NULL);
 
     ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
                        loadedPrefs ? kWelcomeReady : kWelcomeFirst);
