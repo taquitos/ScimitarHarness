@@ -14,6 +14,7 @@ resource 'MENU' (129) {
         "Clear Chat",      noIcon, "K", noMark, plain;
         "Delete Chat",     noIcon, "D", noMark, plain;
         "Compact Context", noIcon, "M", noMark, plain;
+        "Export Chat...",  noIcon, "E", noMark, plain;
         "-",               noIcon, noKey, noMark, plain;
         "Settings...",     noIcon, ",", noMark, plain;
         "-",               noIcon, noKey, noMark, plain;
@@ -153,17 +154,20 @@ resource 'DITL' (129) {
         { 292, 12, 308, 368 },
         StaticText { disabled, "Max tok: 0=auto | Compact %: 0=off, 10-95=auto." };
 
-        /* 26-29: Tool calling settings row */
-        { 94, 12, 110, 166 },
-        CheckBox { enabled, "Enable Mac Tools" };
+        /* 26-30: Tool calling & memory settings row */
+        { 94, 12, 110, 124 },
+        CheckBox { enabled, "Mac Tools" };
 
-        { 94, 174, 110, 244 },
-        StaticText { disabled, "Max turns:" };
-        { 92, 248, 110, 284 },
+        { 94, 130, 110, 178 },
+        StaticText { disabled, "Turns:" };
+        { 92, 182, 110, 214 },
         EditText { enabled, "6" };
 
-        { 94, 296, 110, 488 },
-        CheckBox { enabled, "Auto-approve writes" }
+        { 94, 224, 110, 392 },
+        CheckBox { enabled, "Auto-approve writes" };
+
+        { 94, 402, 110, 546 },
+        CheckBox { enabled, "Long-term memory" }
     }
 };
 

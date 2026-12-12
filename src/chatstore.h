@@ -35,6 +35,14 @@ typedef struct {
 Boolean ChatStore_Init(ChatStore *s, const ScimitarClient *c, const ChatView *cv);
 void    ChatStore_Dispose(ChatStore *s);
 
+/* Persist/restore all chats to System Folder:Preferences:ScimitarHarness Chats */
+Boolean ChatStore_SaveToDisk(const ChatStore *s);
+Boolean ChatStore_LoadFromDisk(ChatStore *s, ScimitarClient *c, ChatView *cv);
+
+/* Export active chat bubbles as plain-text SimpleText file */
+Boolean ChatStore_ExportActive(const ChatStore *s, const ChatView *cv,
+                               char *savedNameOut, short savedNameCap);
+
 void    ChatStore_SaveActive(ChatStore *s, const ScimitarClient *c, const ChatView *cv);
 void    ChatStore_LoadActive(ChatStore *s, ScimitarClient *c, ChatView *cv);
 

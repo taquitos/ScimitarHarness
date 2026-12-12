@@ -24,6 +24,7 @@ typedef struct {
     uint8_t  autoCompactPct; /* 0 = off, 10..95 = % threshold */
     Boolean  toolsEnabled;
     Boolean  autoApproveWrites;
+    Boolean  memoryEnabled;
     uint8_t  maxAgentTurns;  /* 1..20 */
     char     systemPrompt[PREFS_SYSTEM_MAX];
     char     harnessPrompt[PREFS_HARNESS_MAX];

@@ -1,4 +1,6 @@
 #include "tools.h"
+#include "memory.h"
+#include "skills.h"
 
 #include <Files.h>
 #include <Memory.h>
@@ -68,6 +70,21 @@ static const char kToolsSchemaJSON[] =
       "\"parameters\":{\"type\":\"object\",\"properties\":{"
         "\"text\":{\"type\":\"string\",\"description\":\"Text to place on the Mac Clipboard.\"}"
       "},\"required\":[\"text\"]}"
+    "}},"
+    "{\"type\":\"function\",\"function\":{"
+      "\"name\":\"memory\","
+      "\"description\":\"Read or update ScimitarHarness persistent cross-chat long-term memory (remember user preferences, projects, or durable facts across chats and reboots).\","
+      "\"parameters\":{\"type\":\"object\",\"properties\":{"
+        "\"action\":{\"type\":\"string\",\"enum\":[\"read\",\"add\",\"replace\",\"clear\"],\"description\":\"Memory operation.\"},"
+        "\"content\":{\"type\":\"string\",\"description\":\"Fact to add or full replacement text.\"}"
+      "},\"required\":[\"action\"]}"
+    "}},"
+    "{\"type\":\"function\",\"function\":{"
+      "\"name\":\"load_skill\","
+      "\"description\":\"Load full instructions for an available skill from the ScimitarHarness Skills folder by name (progressive disclosure).\","
+      "\"parameters\":{\"type\":\"object\",\"properties\":{"
+        "\"name\":{\"type\":\"string\",\"description\":\"Skill name from Available Skills catalog.\"}"
+      "},\"required\":[\"name\"]}"
     "}}"
     "]";
 
@@ -613,6 +630,65 @@ static Boolean Tool_WriteClipboard(const char *argsJSON, char *out, short cap)
     return true;
 }
 
+static Boolean Tool_Memory(const char *argsJSON, char *out, short cap)
+{
+    char action[24];
+    static char content[1024];
+    char errBuf[128];
+
+    action[0] = '\0';
+    content[0] = '\0';
+    errBuf[0] = '\0';
+    ExtractJSONString(argsJSON, "action", action, (short)sizeof(action));
+    ExtractJSONString(argsJSON, "content", content, (short)sizeof(content));
+
+    if (strcmp(action, "read") == 0 || !action[0]) {
+        const char *m = Memory_GetText();
+        if (m && m[0]) {
+            snprintf(out, (size_t)cap, "Long-term memory:\n%s", m);
+        } else {
+            snprintf(out, (size_t)cap, "Long-term memory is currently empty.");
+        }
+        return true;
+    }
+    if (strcmp(action, "add") == 0) {
+        if (!Memory_AddEntry(content, errBuf, (short)sizeof(errBuf))) {
+            snprintf(out, (size_t)cap, "Error: %s", errBuf[0] ? errBuf : "could not save memory.");
+            return false;
+        }
+        snprintf(out, (size_t)cap, "Saved to long-term memory: %s", content);
+        return true;
+    }
+    if (strcmp(action, "replace") == 0) {
+        if (!Memory_ReplaceText(content, errBuf, (short)sizeof(errBuf))) {
+            snprintf(out, (size_t)cap, "Error: %s", errBuf[0] ? errBuf : "could not replace memory.");
+            return false;
+        }
+        snprintf(out, (size_t)cap, "Replaced long-term memory (%lu bytes).",
+                 (unsigned long)strlen(Memory_GetText()));
+        return true;
+    }
+    if (strcmp(action, "clear") == 0) {
+        Memory_Clear();
+        snprintf(out, (size_t)cap, "Cleared long-term memory.");
+        return true;
+    }
+
+    snprintf(out, (size_t)cap, "Error: unknown memory action '%s'.", action);
+    return false;
+}
+
+static Boolean Tool_LoadSkill(const char *argsJSON, char *out, short cap)
+{
+    char name[SKILL_NAME_MAX];
+    name[0] = '\0';
+    if (!ExtractJSONString(argsJSON, "name", name, (short)sizeof(name)) || !name[0]) {
+        snprintf(out, (size_t)cap, "Error: missing required 'name' argument.");
+        return false;
+    }
+    return Skills_LoadBody(name, out, cap);
+}
+
 void Tools_FormatSummary(const char *toolName, const char *argsJSON,
                          char *out, short outCap)
 {
@@ -620,6 +696,26 @@ void Tools_FormatSummary(const char *toolName, const char *argsJSON,
     if (!out || outCap <= 1) return;
     if (!toolName) {
         out[0] = '\0';
+        return;
+    }
+    if (strcmp(toolName, "load_skill") == 0) {
+        if (ExtractJSONString(argsJSON, "name", arg, (short)sizeof(arg)) && arg[0]) {
+            snprintf(out, (size_t)outCap, "load_skill(\"%s\")", arg);
+            return;
+        }
+    }
+    if (strcmp(toolName, "memory") == 0) {
+        char act[24];
+        act[0] = '\0';
+        ExtractJSONString(argsJSON, "action", act, (short)sizeof(act));
+        if (ExtractJSONString(argsJSON, "content", arg, (short)sizeof(arg)) && arg[0]) {
+            if (strlen(arg) > 32) {
+                arg[29] = '.'; arg[30] = '.'; arg[31] = '.'; arg[32] = '\0';
+            }
+            snprintf(out, (size_t)outCap, "memory(%s, \"%s\")", act[0] ? act : "read", arg);
+        } else {
+            snprintf(out, (size_t)outCap, "memory(%s)", act[0] ? act : "read");
+        }
         return;
     }
     if (strcmp(toolName, "list_files") == 0 ||
@@ -664,6 +760,12 @@ Boolean Tools_Execute(const char *toolName, const char *argsJSON,
     }
     if (strcmp(toolName, "write_clipboard") == 0) {
         return Tool_WriteClipboard(argsJSON, resultOut, resultCap);
+    }
+    if (strcmp(toolName, "memory") == 0) {
+        return Tool_Memory(argsJSON, resultOut, resultCap);
+    }
+    if (strcmp(toolName, "load_skill") == 0) {
+        return Tool_LoadSkill(argsJSON, resultOut, resultCap);
     }
 
     snprintf(resultOut, (size_t)resultCap, "Error: unknown tool '%s'.", toolName);

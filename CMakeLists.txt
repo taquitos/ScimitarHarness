@@ -9,6 +9,8 @@ add_application(ScimitarHarness
     src/prefs.c
     src/chatview.c
     src/chatstore.c
+    src/memory.c
+    src/skills.c
     src/tools.c
     src/scimitar.r
 )

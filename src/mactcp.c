@@ -1,5 +1,7 @@
 #include "mactcp.h"
 #include "tools.h"
+#include "memory.h"
+#include "skills.h"
 
 #include <Memory.h>
 #include <stddef.h>
@@ -52,6 +54,13 @@ static uint32_t EstimateContextTokens(const ScimitarClient *c)
 
     if (c->prefs.systemPrompt[0]) {
         tok += EstimateTextTokens(c->prefs.systemPrompt) + 4;
+    }
+    if (c->prefs.memoryEnabled) {
+        const char *mem = Memory_GetText();
+        if (mem && mem[0]) tok += EstimateTextTokens(mem) + 8;
+    }
+    if (c->prefs.toolsEnabled && Skills_Count() > 0) {
+        tok += (uint32_t)Skills_Count() * 18u + 12u;
     }
     if (c->needsHarnessPrompt && c->prefs.harnessPrompt[0]) {
         tok += EstimateTextTokens(c->prefs.harnessPrompt) + 4;
@@ -342,11 +351,41 @@ static Boolean BuildHTTPRequest(ScimitarClient *c)
 
     AppendLiteral(sHttpBody, cap, &bpos, ",\"messages\":[");
 
-    if (c->prefs.systemPrompt[0]) {
-        AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":\"system\",\"content\":");
-        AppendJSONString(sHttpBody, cap, &bpos, c->prefs.systemPrompt);
-        AppendLiteral(sHttpBody, cap, &bpos, "}");
-        firstMsg = false;
+    {
+        const char *mem = c->prefs.memoryEnabled ? Memory_GetText() : NULL;
+        static char skillCat[1024];
+        Boolean hasSys = (c->prefs.systemPrompt[0] != '\0');
+        Boolean hasMem = (mem && mem[0] != '\0');
+        Boolean hasSkills = false;
+        skillCat[0] = '\0';
+        if (c->prefs.toolsEnabled && Skills_Count() > 0) {
+            if (Skills_FormatCatalog(skillCat, (short)sizeof(skillCat)) > 0) {
+                hasSkills = true;
+            }
+        }
+        if (hasSys || hasMem || hasSkills) {
+            static char sysCombined[PREFS_SYSTEM_MAX + SCIM_MEMORY_MAX + 1152];
+            short spos = 0;
+            short scap = (short)sizeof(sysCombined) - 1;
+            sysCombined[0] = '\0';
+            if (hasSys) {
+                AppendLiteral(sysCombined, scap, &spos, c->prefs.systemPrompt);
+            }
+            if (hasMem) {
+                if (spos > 0) AppendLiteral(sysCombined, scap, &spos, "\n\n");
+                AppendLiteral(sysCombined, scap, &spos, "[Long-Term Memory]\n");
+                AppendLiteral(sysCombined, scap, &spos, mem);
+            }
+            if (hasSkills) {
+                if (spos > 0) AppendLiteral(sysCombined, scap, &spos, "\n\n");
+                AppendLiteral(sysCombined, scap, &spos, skillCat);
+            }
+            sysCombined[spos] = '\0';
+            AppendLiteral(sHttpBody, cap, &bpos, "{\"role\":\"system\",\"content\":");
+            AppendJSONString(sHttpBody, cap, &bpos, sysCombined);
+            AppendLiteral(sHttpBody, cap, &bpos, "}");
+            firstMsg = false;
+        }
     }
 
     for (i = 0; i < c->historyCount; i++) {

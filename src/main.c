@@ -23,6 +23,8 @@
 #include "mactcp.h"
 #include "chatview.h"
 #include "chatstore.h"
+#include "memory.h"
+#include "skills.h"
 #include "tools.h"
 
 /* Resource IDs */
@@ -41,8 +43,9 @@
 #define iClear          2
 #define iDeleteChat     3
 #define iCompact        4
-#define iSettings       6
-#define iQuit           8
+#define iExport         5
+#define iSettings       7
+#define iQuit           9
 
 #define mEdit           130
 #define iCut            1
@@ -67,6 +70,7 @@
 #define kDlgToolsChk       26
 #define kDlgMaxTurns       28
 #define kDlgAutoApproveChk 29
+#define kDlgMemoryChk      30
 
 /* Tool Approval dialog item numbers */
 #define kApproveOnce       1
@@ -375,6 +379,7 @@ static void OnTitle(const char *title, void *ctx)
     (void)ctx;
     ChatStore_SetActiveTitle(&gChatStore, title, true);
     ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+    ChatStore_SaveToDisk(&gChatStore);
     ChatStore_SyncSidebar(&gChatStore, &gChatView);
     UpdateWindowTitle();
 }
@@ -386,6 +391,7 @@ static void OnDone(Boolean ok, const char *errMsg, void *ctx)
 
     ChatView_EndAssistant(&gChatView, ok, errMsg);
     ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+    ChatStore_SaveToDisk(&gChatStore);
     SyncContextMeter();
     if (!ok && errMsg && errMsg[0]) {
         ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errMsg);
@@ -439,6 +445,7 @@ static void OnCompacted(uint32_t beforeTokens, uint32_t afterTokens,
         ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errMsg);
     }
     ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+    ChatStore_SaveToDisk(&gChatStore);
 
     if (gClient.state == SCIM_IDLE) {
         if (ok) {
@@ -468,6 +475,7 @@ static void NewChat(void)
         SysBeep(10);
         return;
     }
+    ChatStore_SaveToDisk(&gChatStore);
     SyncContextMeter();
     FormatReadyStatus(buf, sizeof(buf));
     ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
@@ -492,6 +500,7 @@ static void DeleteChat(void)
     char buf[160];
     if (!EnsureIdleForChatSwitch()) return;
     ChatStore_DeleteActive(&gChatStore, &gClient, &gChatView, kWelcomeReady);
+    ChatStore_SaveToDisk(&gChatStore);
     SyncContextMeter();
     FormatReadyStatus(buf, sizeof(buf));
     ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
@@ -506,11 +515,25 @@ static void ClearChat(void)
         Scimitar_Abort(&gClient);
     }
     ChatStore_ResetActive(&gChatStore, &gClient, &gChatView, kWelcomeReady);
+    ChatStore_SaveToDisk(&gChatStore);
     SyncContextMeter();
     FormatReadyStatus(buf, sizeof(buf));
     ChatView_SetState(&gChatView, SCIM_UI_READY, 0, buf);
     UpdateWindowTitle();
     UpdateSendButton(false);
+}
+
+static void ExportChatNow(void)
+{
+    char savedName[48];
+    char msg[128];
+    savedName[0] = '\0';
+    if (ChatStore_ExportActive(&gChatStore, &gChatView, savedName, (short)sizeof(savedName))) {
+        snprintf(msg, sizeof(msg), "Exported chat to Desktop: %s", savedName);
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, msg);
+    } else {
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_ERROR, "Could not export chat to Desktop.");
+    }
 }
 
 static void CompactChatNow(void)
@@ -526,6 +549,156 @@ static void CompactChatNow(void)
         return;
     }
     UpdateSendButton(true);
+}
+
+static Boolean HandleSlashCommand(const char *cmdLine, char *sendPromptOut, short sendPromptCap)
+{
+    char verb[32];
+    const char *arg;
+    short i = 0;
+
+    if (!cmdLine || cmdLine[0] != '/') return false;
+    while (cmdLine[i] && cmdLine[i] != ' ' && cmdLine[i] != '\t' && i < (short)sizeof(verb) - 1) {
+        char ch = cmdLine[i];
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+        verb[i++] = ch;
+    }
+    verb[i] = '\0';
+    arg = cmdLine + i;
+    while (*arg == ' ' || *arg == '\t') arg++;
+
+    if (strcmp(verb, "/help") == 0) {
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+            "Commands: /help, /skills, /skill <name> [prompt], /memory, "
+            "/remember <fact>, /forget, /new, /clear, /compact, /export, "
+            "/reasoning <none|low|high|xhigh>");
+        return true;
+    }
+    if (strcmp(verb, "/new") == 0) {
+        NewChat();
+        return true;
+    }
+    if (strcmp(verb, "/clear") == 0) {
+        ClearChat();
+        return true;
+    }
+    if (strcmp(verb, "/compact") == 0) {
+        CompactChatNow();
+        return true;
+    }
+    if (strcmp(verb, "/export") == 0) {
+        ExportChatNow();
+        return true;
+    }
+    if (strcmp(verb, "/skills") == 0) {
+        short n = Skills_Scan();
+        char listBuf[768];
+        short pos = (short)snprintf(listBuf, sizeof(listBuf),
+                                    "Skills (%d in Preferences:ScimitarHarness Skills):", (int)n);
+        for (short k = 0; k < n && pos < (short)sizeof(listBuf) - 48; k++) {
+            const ScimitarSkillMeta *m = Skills_Get(k);
+            if (m) {
+                pos += (short)snprintf(listBuf + pos, sizeof(listBuf) - (size_t)pos,
+                                       "\r/%s -- %s", m->name, m->desc);
+            }
+        }
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, listBuf);
+        return true;
+    }
+    if (strcmp(verb, "/memory") == 0) {
+        const char *mem = Memory_GetText();
+        if (mem && mem[0]) {
+            char mBuf[1024];
+            snprintf(mBuf, sizeof(mBuf), "Long-Term Memory:\r%s", mem);
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, mBuf);
+        } else {
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                               "Long-Term Memory is empty. Use /remember <fact>.");
+        }
+        return true;
+    }
+    if (strcmp(verb, "/remember") == 0) {
+        char err[128];
+        if (!arg[0]) {
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, "Usage: /remember <fact>");
+            return true;
+        }
+        err[0] = '\0';
+        if (Memory_AddEntry(arg, err, (short)sizeof(err))) {
+            char okMsg[256];
+            snprintf(okMsg, sizeof(okMsg), "Saved to Memory: %s", arg);
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, okMsg);
+            Scimitar_RefreshContextEstimate(&gClient);
+            SyncContextMeter();
+        } else {
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_ERROR, err[0] ? err : "Could not save memory.");
+        }
+        return true;
+    }
+    if (strcmp(verb, "/forget") == 0) {
+        Memory_Clear();
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, "Cleared Long-Term Memory.");
+        Scimitar_RefreshContextEstimate(&gClient);
+        SyncContextMeter();
+        return true;
+    }
+    if (strcmp(verb, "/reasoning") == 0) {
+        char msg[96];
+        strncpy(gClient.prefs.reasoningEffort, arg, sizeof(gClient.prefs.reasoningEffort) - 1);
+        gClient.prefs.reasoningEffort[sizeof(gClient.prefs.reasoningEffort) - 1] = '\0';
+        Prefs_Save(&gClient.prefs);
+        snprintf(msg, sizeof(msg), "Reasoning effort set to: %s",
+                 gClient.prefs.reasoningEffort[0] ? gClient.prefs.reasoningEffort : "(default)");
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM, msg);
+        return true;
+    }
+    if (strcmp(verb, "/skill") == 0) {
+        char sname[SKILL_NAME_MAX];
+        char body[1024];
+        const char *rest;
+        short sn = 0;
+
+        while (arg[sn] && arg[sn] != ' ' && arg[sn] != '\t' && sn < (short)sizeof(sname) - 1) {
+            sname[sn] = arg[sn];
+            sn++;
+        }
+        sname[sn] = '\0';
+        rest = arg + sn;
+        while (*rest == ' ' || *rest == '\t') rest++;
+
+        if (!sname[0]) {
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                               "Usage: /skill <name> [prompt]  (see /skills)");
+            return true;
+        }
+        if (!Skills_LoadBody(sname, body, (short)sizeof(body))) {
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_ERROR, body);
+            return true;
+        }
+        if (rest[0] && sendPromptOut && sendPromptCap > 1) {
+            snprintf(sendPromptOut, (size_t)sendPromptCap, "%s\r\rUser request: %s", body, rest);
+            return false; /* Let SendPrompt send this skill-enriched prompt! */
+        }
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_TOOL, body);
+        return true;
+    }
+
+    /* Direct /<skill-name> [prompt] shorthand! */
+    {
+        char body[1024];
+        if (verb[1] && Skills_LoadBody(verb + 1, body, (short)sizeof(body))) {
+            if (arg[0] && sendPromptOut && sendPromptCap > 1) {
+                snprintf(sendPromptOut, (size_t)sendPromptCap, "%s\r\rUser request: %s", body, arg);
+                return false;
+            }
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_TOOL, body);
+            return true;
+        }
+    }
+
+    ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                       "Unknown command. Type /help for available commands.");
+    return true;
 }
 
 static void SendPrompt(void)
@@ -574,23 +747,40 @@ static void SendPrompt(void)
     TECalText(gInputTE);
     SetPort(savePort);
 
-    /* Record initial prompt for preview + LLM 5-8 word chat naming */
-    if (!ChatStore_ActiveHasTitle(&gChatStore)) {
-        ChatStore_RecordFirstPrompt(&gChatStore, prompt + start);
-        ChatStore_SyncSidebar(&gChatStore, &gChatView);
-        UpdateWindowTitle();
-    }
+    /* Handle /slash commands locally (or expand /skill <name> <prompt>) */
+    {
+        static char expanded[SCIM_MAX_MSG_LEN];
+        const char *wirePrompt = prompt + start;
+        const char *displayPrompt = prompt + start;
 
-    /* Right-aligned user bubble + placeholder left-side assistant bubble */
-    ChatView_AddBubble(&gChatView, CHAT_ROLE_USER, prompt + start);
-    ChatView_BeginAssistant(&gChatView);
-    ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+        expanded[0] = '\0';
+        if (prompt[start] == '/') {
+            if (HandleSlashCommand(prompt + start, expanded, (short)sizeof(expanded))) {
+                return;
+            }
+            if (expanded[0]) {
+                wirePrompt = expanded;
+            }
+        }
 
-    errBuf[0] = '\0';
-    if (!Scimitar_StartChat(&gClient, prompt + start, errBuf, sizeof(errBuf))) {
-        ChatView_EndAssistant(&gChatView, false, errBuf);
-        ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errBuf);
-        return;
+        /* Record initial prompt for preview + LLM 5-8 word chat naming */
+        if (!ChatStore_ActiveHasTitle(&gChatStore)) {
+            ChatStore_RecordFirstPrompt(&gChatStore, displayPrompt);
+            ChatStore_SyncSidebar(&gChatStore, &gChatView);
+            UpdateWindowTitle();
+        }
+
+        /* Right-aligned user bubble + placeholder left-side assistant bubble */
+        ChatView_AddBubble(&gChatView, CHAT_ROLE_USER, displayPrompt);
+        ChatView_BeginAssistant(&gChatView);
+        ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+
+        errBuf[0] = '\0';
+        if (!Scimitar_StartChat(&gClient, wirePrompt, errBuf, sizeof(errBuf))) {
+            ChatView_EndAssistant(&gChatView, false, errBuf);
+            ChatView_SetState(&gChatView, SCIM_UI_ERROR, 0, errBuf);
+            return;
+        }
     }
 
     UpdateSendButton(true);
@@ -670,6 +860,7 @@ static void DoSettingsDialog(void)
     snprintf(tmp, sizeof(tmp), "%u", (unsigned)(gClient.prefs.maxAgentTurns ? gClient.prefs.maxAgentTurns : 6));
     SetDlgText(dlg, kDlgMaxTurns, tmp);
     SetDlgCheck(dlg, kDlgAutoApproveChk, gClient.prefs.autoApproveWrites);
+    SetDlgCheck(dlg, kDlgMemoryChk, gClient.prefs.memoryEnabled);
 
     SelectDialogItemText(dlg, kDlgHost, 0, 32767);
 
@@ -679,6 +870,8 @@ static void DoSettingsDialog(void)
             SetDlgCheck(dlg, kDlgToolsChk, !GetDlgCheck(dlg, kDlgToolsChk));
         } else if (itemHit == kDlgAutoApproveChk) {
             SetDlgCheck(dlg, kDlgAutoApproveChk, !GetDlgCheck(dlg, kDlgAutoApproveChk));
+        } else if (itemHit == kDlgMemoryChk) {
+            SetDlgCheck(dlg, kDlgMemoryChk, !GetDlgCheck(dlg, kDlgMemoryChk));
         }
     } while (itemHit != kDlgOK && itemHit != kDlgCancel);
 
@@ -744,6 +937,7 @@ static void DoSettingsDialog(void)
 
         gClient.prefs.toolsEnabled = GetDlgCheck(dlg, kDlgToolsChk);
         gClient.prefs.autoApproveWrites = GetDlgCheck(dlg, kDlgAutoApproveChk);
+        gClient.prefs.memoryEnabled = GetDlgCheck(dlg, kDlgMemoryChk);
         GetDlgText(dlg, kDlgMaxTurns, tmp, (short)sizeof(tmp));
         val = strtol(tmp, NULL, 10);
         if (val >= 1 && val <= 20) gClient.prefs.maxAgentTurns = (uint8_t)val;
@@ -798,6 +992,7 @@ static void DoMenuCommand(long menuResult)
         case iClear:      ClearChat();        break;
         case iDeleteChat: DeleteChat();       break;
         case iCompact:    CompactChatNow();   break;
+        case iExport:     ExportChatNow();    break;
         case iSettings:   DoSettingsDialog(); break;
         case iQuit:       gDone = true;       break;
         }
@@ -1017,12 +1212,15 @@ int main(void)
     ChatView_Init(&gChatView, gWindow, &kLogFrame, &kSidebarRect, &kStatusRect, gScrollBar);
 
     loadedPrefs = Prefs_Load(&prefs);
+    Memory_Load();
+    Skills_Scan();
     Scimitar_Init(&gClient, &prefs, OnStateChange, OnToken, OnDone,
                   OnCompacted, OnTitle, OnToolCall, NULL);
 
     ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
                        loadedPrefs ? kWelcomeReady : kWelcomeFirst);
     ChatStore_Init(&gChatStore, &gClient, &gChatView);
+    ChatStore_LoadFromDisk(&gChatStore, &gClient, &gChatView);
     ChatStore_SyncSidebar(&gChatStore, &gChatView);
     UpdateWindowTitle();
 
@@ -1047,6 +1245,8 @@ int main(void)
         }
     }
 
+    ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+    ChatStore_SaveToDisk(&gChatStore);
     Scimitar_Shutdown(&gClient);
     ChatStore_Dispose(&gChatStore);
     ChatView_Dispose(&gChatView);

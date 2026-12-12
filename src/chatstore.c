@@ -1,7 +1,44 @@
 #include "chatstore.h"
 
+#include <Files.h>
 #include <Memory.h>
+#include <stdio.h>
 #include <string.h>
+
+static const unsigned char kChatsFileName[] = "\pScimitarHarness Chats";
+
+#ifndef kOnSystemDisk
+#define kOnSystemDisk ((int16_t)-32768)
+#endif
+#ifndef kPreferencesFolderType
+#define kPreferencesFolderType 'pref'
+#endif
+#ifndef fsRdPerm
+#define fsRdPerm 1
+#endif
+#ifndef fsWrPerm
+#define fsWrPerm 2
+#endif
+
+#define CHATSTORE_FILE_MAGIC   0x53434854UL /* 'SCHT' */
+#define CHATSTORE_FILE_VERSION 1u
+
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    int16_t  count;
+    int16_t  activeIdx;
+    uint16_t reserved;
+    uint32_t sessionSize;
+} ChatStoreFileHeader;
+
+static void LocateChatsFolder(int16_t *vRefNum, int32_t *dirID)
+{
+    if (FindFolder(kOnSystemDisk, kPreferencesFolderType, true, vRefNum, dirID) != noErr) {
+        *vRefNum = 0;
+        *dirID = 0;
+    }
+}
 
 static Handle AllocSession(void)
 {
@@ -361,4 +398,207 @@ void ChatStore_SyncSidebar(const ChatStore *s, ChatView *cv)
         }
     }
     ChatView_SetSidebar(cv, items, n, s->activeIdx);
+}
+
+Boolean ChatStore_SaveToDisk(const ChatStore *s)
+{
+    int16_t vRef = 0;
+    int32_t dirID = 0;
+    short refNum = 0;
+    ChatStoreFileHeader hdr;
+    long nbytes;
+    short i;
+    OSErr err;
+
+    if (!s || s->count <= 0) return false;
+    LocateChatsFolder(&vRef, &dirID);
+
+    HCreate(vRef, dirID, kChatsFileName, 'SCIM', 'SCHT');
+    err = HOpen(vRef, dirID, kChatsFileName, fsWrPerm, &refNum);
+    if (err != noErr) return false;
+
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = CHATSTORE_FILE_MAGIC;
+    hdr.version = CHATSTORE_FILE_VERSION;
+    hdr.count = s->count;
+    hdr.activeIdx = s->activeIdx;
+    hdr.sessionSize = (uint32_t)sizeof(ChatSession);
+
+    SetEOF(refNum, 0);
+    nbytes = (long)sizeof(hdr);
+    err = FSWrite(refNum, &nbytes, &hdr);
+    for (i = 0; err == noErr && i < s->count; i++) {
+        Handle h = s->sessions[i];
+        if (!h) {
+            err = memFullErr;
+            break;
+        }
+        HLock(h);
+        nbytes = (long)sizeof(ChatSession);
+        err = FSWrite(refNum, &nbytes, *h);
+        HUnlock(h);
+    }
+
+    FSClose(refNum);
+    return (err == noErr);
+}
+
+Boolean ChatStore_LoadFromDisk(ChatStore *s, ScimitarClient *c, ChatView *cv)
+{
+    int16_t vRef = 0;
+    int32_t dirID = 0;
+    short refNum = 0;
+    ChatStoreFileHeader hdr;
+    long nbytes;
+    short i;
+    OSErr err;
+    Handle loaded[CHATSTORE_MAX];
+
+    if (!s) return false;
+    memset(loaded, 0, sizeof(loaded));
+    LocateChatsFolder(&vRef, &dirID);
+
+    err = HOpen(vRef, dirID, kChatsFileName, fsRdPerm, &refNum);
+    if (err != noErr) return false;
+
+    nbytes = (long)sizeof(hdr);
+    err = FSRead(refNum, &nbytes, &hdr);
+    if (err != noErr || nbytes != (long)sizeof(hdr) ||
+        hdr.magic != CHATSTORE_FILE_MAGIC ||
+        hdr.version != CHATSTORE_FILE_VERSION ||
+        hdr.sessionSize != (uint32_t)sizeof(ChatSession) ||
+        hdr.count <= 0 || hdr.count > CHATSTORE_MAX) {
+        FSClose(refNum);
+        return false;
+    }
+
+    for (i = 0; i < hdr.count; i++) {
+        Handle h = AllocSession();
+        if (!h) {
+            err = memFullErr;
+            break;
+        }
+        HLock(h);
+        nbytes = (long)sizeof(ChatSession);
+        err = FSRead(refNum, &nbytes, *h);
+        if (err == noErr && nbytes == (long)sizeof(ChatSession)) {
+            ((ChatSession *)*h)->isNaming = false;
+            ((ChatSession *)*h)->title[CHAT_TITLE_MAX - 1] = '\0';
+        }
+        HUnlock(h);
+        if (err != noErr || nbytes != (long)sizeof(ChatSession)) {
+            DisposeHandle(h);
+            err = eofErr;
+            break;
+        }
+        loaded[i] = h;
+    }
+    FSClose(refNum);
+
+    if (err != noErr) {
+        for (i = 0; i < hdr.count; i++) {
+            if (loaded[i]) DisposeHandle(loaded[i]);
+        }
+        return false;
+    }
+
+    /* Replace current in-memory sessions with loaded sessions */
+    ChatStore_Dispose(s);
+    for (i = 0; i < hdr.count; i++) {
+        s->sessions[i] = loaded[i];
+    }
+    s->count = hdr.count;
+    s->activeIdx = hdr.activeIdx;
+    if (s->activeIdx < 0 || s->activeIdx >= s->count) {
+        s->activeIdx = 0;
+    }
+
+    ChatStore_LoadActive(s, c, cv);
+    ChatStore_SyncSidebar(s, cv);
+    return true;
+}
+
+Boolean ChatStore_ExportActive(const ChatStore *s, const ChatView *cv,
+                               char *savedNameOut, short savedNameCap)
+{
+    char title[CHAT_TITLE_MAX];
+    char fname[32];
+    Str255 pName;
+    int16_t vRef = 0;
+    int32_t dirID = 0;
+    short refNum = 0;
+    short i, fn = 0;
+    OSErr err;
+
+    if (!s || !cv) return false;
+    ChatStore_GetActiveTitle(s, title, (short)sizeof(title));
+    if (!title[0]) strncpy(title, "ScimitarChat", sizeof(title) - 1);
+
+    /* Sanitize into a valid <=31-char Classic Mac HFS filename */
+    for (i = 0; title[i] && fn < 24; i++) {
+        char ch = title[i];
+        if (ch == ':' || ch == '/' || ch == '\\' || ch == '?' || ch == '*') ch = '-';
+        if ((unsigned char)ch >= 0x20 && (unsigned char)ch < 0x7F) {
+            fname[fn++] = ch;
+        }
+    }
+    while (fn > 0 && fname[fn - 1] == ' ') fn--;
+    if (fn == 0) {
+        strncpy(fname, "ScimitarChat", sizeof(fname) - 5);
+        fn = (short)strlen(fname);
+    }
+    memcpy(fname + fn, ".txt", 5);
+
+    /* Save directly to Desktop Folder (kDesktopFolderType = 'desk') */
+    if (FindFolder(kOnSystemDisk, 'desk', true, &vRef, &dirID) != noErr) {
+        LocateChatsFolder(&vRef, &dirID);
+    }
+
+    {
+        size_t flen = strlen(fname);
+        if (flen > 31) flen = 31;
+        pName[0] = (unsigned char)flen;
+        memcpy(pName + 1, fname, flen);
+    }
+
+    HCreate(vRef, dirID, pName, 'ttxt', 'TEXT');
+    err = HOpen(vRef, dirID, pName, fsWrPerm, &refNum);
+    if (err != noErr) return false;
+
+    SetEOF(refNum, 0);
+    {
+        char hdrLine[128];
+        long hlen = (long)snprintf(hdrLine, sizeof(hdrLine),
+                                   "ScimitarHarness Export: %s\r"
+                                   "========================================\r\r",
+                                   title);
+        FSWrite(refNum, &hlen, hdrLine);
+    }
+
+    for (i = 0; i < cv->bubbleCount; i++) {
+        const ChatBubble *b = &cv->bubbles[i];
+        const char *tag = "System";
+        char prefix[32];
+        long plen, tlen;
+        if (b->role == CHAT_ROLE_USER) tag = "You";
+        else if (b->role == CHAT_ROLE_ASSISTANT) tag = "Assistant";
+        else if (b->role == CHAT_ROLE_TOOL) tag = "Tool";
+        else if (b->role == CHAT_ROLE_ERROR) tag = "Error";
+
+        plen = (long)snprintf(prefix, sizeof(prefix), "[%s]\r", tag);
+        FSWrite(refNum, &plen, prefix);
+        if (b->textLen > 0) {
+            tlen = (long)b->textLen;
+            FSWrite(refNum, &tlen, b->text);
+        }
+        plen = 2;
+        FSWrite(refNum, &plen, "\r\r");
+    }
+
+    FSClose(refNum);
+    if (savedNameOut && savedNameCap > 1) {
+        strncpy(savedNameOut, fname, (size_t)(savedNameCap - 1));
+        savedNameOut[savedNameCap - 1] = '\0';
+    }
+    return true;
 }

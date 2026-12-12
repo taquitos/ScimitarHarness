@@ -16,7 +16,17 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
     - `read_file` — reads plain text from any classic Mac HFS path.
     - `write_file` — creates/appends SimpleText (`ttxt`/`TEXT`) files on the Mac disk with native `\r` line endings.
     - `read_clipboard` / `write_clipboard` — reads from or writes to the classic Mac Clipboard (`Scrap Manager`).
-  - **Tool Approval dialog (`DLOG 130`)**: mutating tools (`write_file`, `write_clipboard`) prompt **Allow Once / Allow Session / Deny** unless **Auto-approve writes** is checked in **Settings...**.
+    - `memory` — reads, appends, replaces, or clears persistent cross-chat long-term memory (`System Folder:Preferences:ScimitarHarness Memory`).
+    - `load_skill` — loads full instructions for any skill in `System Folder:Preferences:ScimitarHarness Skills` on demand.
+  - **Tool Approval dialog (`DLOG 130`)**: mutating disk/clipboard tools (`write_file`, `write_clipboard`) prompt **Allow Once / Allow Session / Deny** unless **Auto-approve writes** is checked in **Settings...**.
+- **Skills with Progressive Disclosure & `/slash` Commands (`src/skills.c`, `src/main.c`)**:
+  - Auto-creates `System Folder:Preferences:ScimitarHarness Skills` and seeds 3 SimpleText starter skills (`mac-organizer`, `retro-coder`, `note-taker`). Drop any `.txt`/`.md` skill file (with optional `---` `name:`/`description:` frontmatter) into that folder and run `/skills` to reload.
+  - Only the compact name + 1-line description catalog is advertised in the system prompt; full skill instructions are loaded on demand via `load_skill(name)` or `/skill <name> [prompt]` (or `/<skill-name> [prompt]`).
+  - Built-in slash commands: `/help`, `/skills`, `/skill <name> [prompt]`, `/memory`, `/remember <fact>`, `/forget`, `/new`, `/clear`, `/compact`, `/export`, `/reasoning <effort>`.
+- **Persistent Chat Sessions, Export & Long-Term Memory (`src/chatstore.c`, `src/memory.c`)**:
+  - Automatically saves all chats (titles, conversation history, bubbles, and context stats) to `System Folder:Preferences:ScimitarHarness Chats` and restores them across quits and reboots.
+  - **Long-term memory** (`System Folder:Preferences:ScimitarHarness Memory`, editable in SimpleText) is automatically injected into new chats when **Long-term memory** is enabled in **Settings...**.
+  - **File → Export Chat...** (`⌘E` or `/export`) saves the active conversation as a SimpleText `.txt` file on the Desktop.
 - **Multiple independent chats with LLM auto-naming (`src/chatstore.c`, `src/chatview.c`)**:
   - Left-hand Platinum **Chats** sidebar (`+ New` button or `File → New Chat` / `⌘N`, up to 8 concurrent chats stored in Mac OS Temporary Memory via `TempNewHandle`).
   - After the first exchange in a new chat, the LLM automatically generates a concise **5–8 word title** describing the initial prompt (displayed in both the sidebar and the window title bar).
@@ -46,7 +56,7 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
   - Optional `reasoning_effort` parameter (omitted when blank)
   - `max_tokens` limit (`0` = omit / server default, or `16–1,000,000`)
   - `context_window` size & `compact_pct` auto-compaction threshold (`0` = off, `10–95%`)
-  - `tools` enable toggle, `max_turns` agent loop cap (`1–20`), and `auto_approve_writes` toggle
+  - `tools` enable toggle, `max_turns` agent loop cap (`1–20`), `auto_approve_writes` toggle, and `memory` (long-term memory) toggle
   - Custom system prompt & harness prompt
 - **Optional LAN HTTP/HTTPS relay (`relay/scimitar_relay.py`)**: zero-dependency Python 3 bridge so classic 68k Macs without modern TLS (or without storing API keys on the Mac) can talk to HTTPS APIs, authenticated backends, or loopback SSH tunnels.
 

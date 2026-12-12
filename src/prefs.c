@@ -69,6 +69,7 @@ void Prefs_SetDefaults(ScimitarPrefs *p)
     p->autoCompactPct = 75;
     p->toolsEnabled = true;
     p->autoApproveWrites = false;
+    p->memoryEnabled = true;
     p->maxAgentTurns = 6;
     strncpy(p->systemPrompt,
             "You are a helpful assistant running inside a classic Macintosh app. "
@@ -160,6 +161,8 @@ static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
         p->toolsEnabled = (strtol(val, NULL, 10) != 0);
     } else if (strcmp(key, "auto_approve_writes") == 0) {
         p->autoApproveWrites = (strtol(val, NULL, 10) != 0);
+    } else if (strcmp(key, "memory") == 0) {
+        p->memoryEnabled = (strtol(val, NULL, 10) != 0);
     } else if (strcmp(key, "max_turns") == 0) {
         long v = strtol(val, NULL, 10);
         if (v >= 1 && v <= 20) p->maxAgentTurns = (uint8_t)v;
@@ -250,6 +253,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         "compact_pct=%u\r"
         "tools=%u\r"
         "auto_approve_writes=%u\r"
+        "memory=%u\r"
         "max_turns=%u\r"
         "system_prompt=%s\r"
         "harness_prompt=%s\r",
@@ -264,6 +268,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         (unsigned)p->autoCompactPct,
         (unsigned)(p->toolsEnabled ? 1 : 0),
         (unsigned)(p->autoApproveWrites ? 1 : 0),
+        (unsigned)(p->memoryEnabled ? 1 : 0),
         (unsigned)p->maxAgentTurns,
         sysEsc,
         harnEsc);
