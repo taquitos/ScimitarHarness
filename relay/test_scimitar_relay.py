@@ -54,6 +54,11 @@ class PresetTests(unittest.TestCase):
             self.assertIn(CORE, P[name])
         self.assertNotIn(CORE, P["reference"])
         self.assertIn("take precedence", CORE)
+        self.assertIn("under 65 words", CORE)
+        self.assertIn("personal preferences", CORE)
+        self.assertIn("teaching moment", CORE)
+        self.assertIn("bridge to the insight", CORE)
+        self.assertIn("under 65 words", P["reference"])
 
 
 class ResolveTests(unittest.TestCase):
