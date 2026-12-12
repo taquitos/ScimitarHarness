@@ -144,11 +144,11 @@ resource 'DITL' (129) {
         { 135, 12, 183, 546 },
         EditText { enabled, "" };
 
-        /* 23-24: Harness Prompt */
+        /* 23-24: Harness Prompt (custom TEHandle UserItem -> supports up to 1024 chars) */
         { 190, 12, 206, 546 },
         StaticText { disabled, "Harness Prompt (1st msg & after compaction):" };
         { 209, 12, 279, 546 },
-        EditText { enabled, "" };
+        UserItem { enabled };
 
         /* 25: Hint */
         { 292, 12, 308, 368 },

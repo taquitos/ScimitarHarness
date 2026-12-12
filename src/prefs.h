@@ -10,7 +10,7 @@
 #define PREFS_KEY_MAX       128
 #define PREFS_REASONING_MAX 24
 #define PREFS_SYSTEM_MAX    384
-#define PREFS_HARNESS_MAX   512
+#define PREFS_HARNESS_MAX   1024
 
 typedef struct {
     char     host[PREFS_HOST_MAX];

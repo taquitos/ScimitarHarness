@@ -179,7 +179,7 @@ Boolean Prefs_Load(ScimitarPrefs *p)
     int32_t dirID = 0;
     short refNum = 0;
     long eof = 0;
-    static char buf[4096];
+    static char buf[5120];
     char *cur;
     OSErr err;
 
@@ -224,7 +224,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
     int16_t vRef = 0;
     int32_t dirID = 0;
     short refNum = 0;
-    static char buf[4096];
+    static char buf[5120];
     static char sysEsc[PREFS_SYSTEM_MAX * 2];
     static char harnEsc[PREFS_HARNESS_MAX * 2];
     long len;

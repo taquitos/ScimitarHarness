@@ -791,10 +791,39 @@ static void SetDlgText(DialogPtr dlg, short itemNo, const char *cstr)
     short iType;
     Handle hItem;
     Rect box;
-    Str255 pstr;
+    size_t len;
+
+    if (!dlg || !cstr) return;
     GetDialogItem(dlg, itemNo, &iType, &hItem, &box);
-    CToP(cstr, pstr);
-    SetDialogItemText(hItem, pstr);
+    if (!hItem) return;
+
+    len = strlen(cstr);
+    if (len <= 255) {
+        Str255 pstr;
+        CToP(cstr, pstr);
+        SetDialogItemText(hItem, pstr);
+    } else {
+        /* Bypass Classic Mac Str255 255-byte cap for long prompt EditText items */
+        GrafPtr savePort;
+        DialogPeek dp = (DialogPeek)dlg;
+        SetHandleSize(hItem, (Size)len);
+        if (MemError() == noErr) {
+            HLock(hItem);
+            memcpy(*hItem, cstr, len);
+            HUnlock(hItem);
+            if (dp->editField + 1 == itemNo && dp->textH) {
+                TESetText((Ptr)cstr, (long)len, dp->textH);
+            }
+            GetPort(&savePort);
+            SetPort((WindowPtr)dlg);
+            InvalRect(&box);
+            SetPort(savePort);
+        } else {
+            Str255 pstr;
+            CToP(cstr, pstr);
+            SetDialogItemText(hItem, pstr);
+        }
+    }
 }
 
 static void GetDlgText(DialogPtr dlg, short itemNo, char *dst, short dstSize)
@@ -802,10 +831,41 @@ static void GetDlgText(DialogPtr dlg, short itemNo, char *dst, short dstSize)
     short iType;
     Handle hItem;
     Rect box;
-    Str255 pstr;
+    DialogPeek dp;
+    long len = 0;
+
+    if (!dst || dstSize <= 1) return;
+    dst[0] = '\0';
+    if (!dlg) return;
+
     GetDialogItem(dlg, itemNo, &iType, &hItem, &box);
-    GetDialogItemText(hItem, pstr);
-    PToC(pstr, dst, dstSize);
+    dp = (DialogPeek)dlg;
+
+    /* Read active TextEdit directly if this item currently has focus */
+    if (dp->editField + 1 == itemNo && dp->textH) {
+        TEHandle te = dp->textH;
+        Handle hTxt = (*te)->hText;
+        len = (*te)->teLength;
+        if (len >= dstSize) len = dstSize - 1;
+        if (hTxt && len > 0) {
+            HLock(hTxt);
+            memcpy(dst, *hTxt, (size_t)len);
+            HUnlock(hTxt);
+        }
+        dst[len] = '\0';
+        return;
+    }
+
+    if (hItem) {
+        len = GetHandleSize(hItem);
+        if (len >= dstSize) len = dstSize - 1;
+        if (len > 0) {
+            HLock(hItem);
+            memcpy(dst, *hItem, (size_t)len);
+            HUnlock(hItem);
+        }
+        dst[len] = '\0';
+    }
 }
 
 static void SetDlgCheck(DialogPtr dlg, short itemNo, Boolean checked)
@@ -827,11 +887,164 @@ static Boolean GetDlgCheck(DialogPtr dlg, short itemNo)
     return (GetControlValue((ControlHandle)hItem) != 0);
 }
 
+/* Custom TextEdit state for long Harness Prompt inside Settings dialog (>255 chars) */
+static TEHandle sHarnessTE = NULL;
+static Rect     sHarnessBox;
+static Rect     sHarnessView;
+static Boolean  sHarnessActive = false;
+
+static void DrawHarnessBox(DialogPtr dlg)
+{
+    GrafPtr savePort;
+    Rect r;
+    if (!dlg || !sHarnessTE) return;
+    GetPort(&savePort);
+    SetPort((WindowPtr)dlg);
+    r = sHarnessBox;
+    EraseRect(&r);
+    FrameRect(&r);
+    TEUpdate(&sHarnessView, sHarnessTE);
+    SetPort(savePort);
+}
+
+static void ActivateHarnessTE(DialogPtr dlg, Boolean selectAll)
+{
+    GrafPtr savePort;
+    DialogPeek dp = (DialogPeek)dlg;
+    if (!dlg || !sHarnessTE) return;
+    GetPort(&savePort);
+    SetPort((WindowPtr)dlg);
+    if (dp->textH) TEDeactivate(dp->textH);
+    sHarnessActive = true;
+    TEActivate(sHarnessTE);
+    if (selectAll) {
+        TESetSelect(0, (*sHarnessTE)->teLength, sHarnessTE);
+    }
+    SetPort(savePort);
+}
+
+static void DeactivateHarnessTE(DialogPtr dlg)
+{
+    GrafPtr savePort;
+    if (!dlg || !sHarnessTE || !sHarnessActive) return;
+    GetPort(&savePort);
+    SetPort((WindowPtr)dlg);
+    TEDeactivate(sHarnessTE);
+    sHarnessActive = false;
+    SetPort(savePort);
+}
+
+static pascal Boolean SettingsDlgFilter(DialogPtr dlg, EventRecord *evt, short *itemHit)
+{
+    if (!dlg || !evt || !itemHit) return false;
+
+    if (evt->what == nullEvent) {
+        if (sHarnessActive && sHarnessTE) {
+            GrafPtr savePort;
+            GetPort(&savePort);
+            SetPort((WindowPtr)dlg);
+            TEIdle(sHarnessTE);
+            SetPort(savePort);
+        }
+        return false;
+    }
+
+    if (evt->what == updateEvt && (DialogPtr)evt->message == dlg) {
+        /* Draw our UserItem TE after Dialog Manager updates standard items */
+        GrafPtr savePort;
+        GetPort(&savePort);
+        SetPort((WindowPtr)dlg);
+        BeginUpdate((WindowPtr)dlg);
+        DrawDialog(dlg);
+        DrawHarnessBox(dlg);
+        EndUpdate((WindowPtr)dlg);
+        SetPort(savePort);
+        return true;
+    }
+
+    if (evt->what == mouseDown) {
+        GrafPtr savePort;
+        Point pt = evt->where;
+        GetPort(&savePort);
+        SetPort((WindowPtr)dlg);
+        GlobalToLocal(&pt);
+        if (sHarnessTE && PtInRect(pt, &sHarnessBox)) {
+            if (!sHarnessActive) {
+                ActivateHarnessTE(dlg, false);
+            }
+            TEClick(pt, (evt->modifiers & shiftKey) != 0, sHarnessTE);
+            SetPort(savePort);
+            *itemHit = kDlgHarness;
+            return true;
+        }
+        SetPort(savePort);
+        if (sHarnessActive) {
+            DeactivateHarnessTE(dlg);
+        }
+        return false;
+    }
+
+    if (evt->what == keyDown || evt->what == autoKey) {
+        char ch = (char)(evt->message & charCodeMask);
+        if (ch == '\r' || ch == 0x03) {
+            *itemHit = kDlgOK;
+            return true;
+        }
+        if (ch == 0x1B) {
+            *itemHit = kDlgCancel;
+            return true;
+        }
+        if (ch == '\t') {
+            DialogPeek dp = (DialogPeek)dlg;
+            if (sHarnessActive) {
+                DeactivateHarnessTE(dlg);
+                SelectDialogItemText(dlg, kDlgMaxTurns, 0, 32767);
+                return true;
+            }
+            if (dp->editField + 1 == kDlgSystem) {
+                ActivateHarnessTE(dlg, true);
+                return true;
+            }
+            return false;
+        }
+        if (sHarnessActive && sHarnessTE) {
+            GrafPtr savePort;
+            GetPort(&savePort);
+            SetPort((WindowPtr)dlg);
+            if (evt->modifiers & cmdKey) {
+                if (ch == 'a' || ch == 'A') TESetSelect(0, (*sHarnessTE)->teLength, sHarnessTE);
+                else if (ch == 'c' || ch == 'C') TECopy(sHarnessTE);
+                else if (ch == 'x' || ch == 'X') TECut(sHarnessTE);
+                else if (ch == 'v' || ch == 'V') {
+                    TEPaste(sHarnessTE);
+                    TESelView(sHarnessTE);
+                }
+            } else {
+                if (ch == 0x08 || (ch >= 0x1C && ch <= 0x1F) ||
+                    (*sHarnessTE)->teLength < PREFS_HARNESS_MAX - 1) {
+                    TEKey(ch, sHarnessTE);
+                    TESelView(sHarnessTE);
+                } else {
+                    SysBeep(4);
+                }
+            }
+            SetPort(savePort);
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static void DoSettingsDialog(void)
 {
     DialogPtr dlg;
     short itemHit = 0;
-    char tmp[PREFS_HARNESS_MAX];
+    static char tmp[PREFS_HARNESS_MAX];
+    ModalFilterUPP filterUPP = NULL;
+    GrafPtr savePort;
+    short iType;
+    Handle hItem;
 
     if (gClient.state != SCIM_IDLE) {
         SysBeep(10);
@@ -855,17 +1068,40 @@ static void DoSettingsDialog(void)
     snprintf(tmp, sizeof(tmp), "%u", (unsigned)gClient.prefs.autoCompactPct);
     SetDlgText(dlg, kDlgCompactPct, tmp);
     SetDlgText(dlg, kDlgSystem, gClient.prefs.systemPrompt);
-    SetDlgText(dlg, kDlgHarness, gClient.prefs.harnessPrompt);
     SetDlgCheck(dlg, kDlgToolsChk, gClient.prefs.toolsEnabled);
     snprintf(tmp, sizeof(tmp), "%u", (unsigned)(gClient.prefs.maxAgentTurns ? gClient.prefs.maxAgentTurns : 6));
     SetDlgText(dlg, kDlgMaxTurns, tmp);
     SetDlgCheck(dlg, kDlgAutoApproveChk, gClient.prefs.autoApproveWrites);
     SetDlgCheck(dlg, kDlgMemoryChk, gClient.prefs.memoryEnabled);
 
-    SelectDialogItemText(dlg, kDlgHost, 0, 32767);
+    /* Create custom Geneva 10pt TEHandle for Harness Prompt (no 255-byte Str255 cap) */
+    GetDialogItem(dlg, kDlgHarness, &iType, &hItem, &sHarnessBox);
+    sHarnessView = sHarnessBox;
+    InsetRect(&sHarnessView, 3, 3);
+    GetPort(&savePort);
+    SetPort((WindowPtr)dlg);
+    TextFont(kFontGeneva);
+    TextSize(10);
+    sHarnessTE = TENew(&sHarnessView, &sHarnessView);
+    if (sHarnessTE) {
+        (*sHarnessTE)->crOnly = 0;
+        TEAutoView(true, sHarnessTE);
+        TESetText((Ptr)gClient.prefs.harnessPrompt,
+                  (long)strlen(gClient.prefs.harnessPrompt), sHarnessTE);
+        TECalText(sHarnessTE);
+    }
+    TextFont(kFontSystem);
+    TextSize(12);
+    SetPort(savePort);
+    sHarnessActive = false;
 
+    SelectDialogItemText(dlg, kDlgHost, 0, 32767);
+    DrawDialog(dlg);
+    DrawHarnessBox(dlg);
+
+    filterUPP = NewModalFilterUPP(SettingsDlgFilter);
     do {
-        ModalDialog(NULL, &itemHit);
+        ModalDialog(filterUPP, &itemHit);
         if (itemHit == kDlgToolsChk) {
             SetDlgCheck(dlg, kDlgToolsChk, !GetDlgCheck(dlg, kDlgToolsChk));
         } else if (itemHit == kDlgAutoApproveChk) {
@@ -874,6 +1110,7 @@ static void DoSettingsDialog(void)
             SetDlgCheck(dlg, kDlgMemoryChk, !GetDlgCheck(dlg, kDlgMemoryChk));
         }
     } while (itemHit != kDlgOK && itemHit != kDlgCancel);
+    if (filterUPP) DisposeModalFilterUPP(filterUPP);
 
     if (itemHit == kDlgOK) {
         ip_addr testIP;
@@ -931,9 +1168,19 @@ static void DoSettingsDialog(void)
         strncpy(gClient.prefs.systemPrompt, tmp, sizeof(gClient.prefs.systemPrompt) - 1);
         gClient.prefs.systemPrompt[sizeof(gClient.prefs.systemPrompt) - 1] = '\0';
 
-        GetDlgText(dlg, kDlgHarness, tmp, (short)sizeof(tmp));
-        strncpy(gClient.prefs.harnessPrompt, tmp, sizeof(gClient.prefs.harnessPrompt) - 1);
-        gClient.prefs.harnessPrompt[sizeof(gClient.prefs.harnessPrompt) - 1] = '\0';
+        if (sHarnessTE) {
+            long hlen = (*sHarnessTE)->teLength;
+            Handle hTxt = (*sHarnessTE)->hText;
+            if (hlen >= (long)sizeof(gClient.prefs.harnessPrompt)) {
+                hlen = (long)sizeof(gClient.prefs.harnessPrompt) - 1;
+            }
+            if (hTxt && hlen > 0) {
+                HLock(hTxt);
+                memcpy(gClient.prefs.harnessPrompt, *hTxt, (size_t)hlen);
+                HUnlock(hTxt);
+            }
+            gClient.prefs.harnessPrompt[hlen] = '\0';
+        }
 
         gClient.prefs.toolsEnabled = GetDlgCheck(dlg, kDlgToolsChk);
         gClient.prefs.autoApproveWrites = GetDlgCheck(dlg, kDlgAutoApproveChk);
@@ -949,6 +1196,11 @@ static void DoSettingsDialog(void)
         ChatView_SetState(&gChatView, SCIM_UI_READY, 0, tmp);
     }
 
+    if (sHarnessTE) {
+        TEDispose(sHarnessTE);
+        sHarnessTE = NULL;
+    }
+    sHarnessActive = false;
     DisposeDialog(dlg);
 }
 
