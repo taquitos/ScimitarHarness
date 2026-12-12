@@ -114,27 +114,27 @@ resource 'DITL' (129) {
         EditText { enabled, "" };
 
         /* 13-14: Optional Reasoning Effort */
-        { 70, 12, 86, 88 },
+        { 70, 12, 86, 86 },
         StaticText { disabled, "Reasoning:" };
-        { 68, 92, 86, 152 },
+        { 68, 90, 86, 144 },
         EditText { enabled, "" };
 
-        /* 15-16: Max Tokens */
-        { 70, 162, 86, 224 },
+        /* 15-16: Max Tokens (0 = omit / server default) */
+        { 70, 152, 86, 212 },
         StaticText { disabled, "Max tok:" };
-        { 68, 228, 86, 276 },
+        { 68, 216, 86, 278 },
         EditText { enabled, "512" };
 
         /* 17-18: Context Window */
         { 70, 286, 86, 344 },
         StaticText { disabled, "Ctx win:" };
-        { 68, 348, 86, 412 },
+        { 68, 348, 86, 418 },
         EditText { enabled, "32768" };
 
         /* 19-20: Auto-compact threshold % */
-        { 70, 420, 86, 502 },
+        { 70, 426, 86, 506 },
         StaticText { disabled, "Compact %:" };
-        { 68, 506, 86, 546 },
+        { 68, 510, 86, 546 },
         EditText { enabled, "75" };
 
         /* 21-22: System Prompt */
@@ -150,8 +150,8 @@ resource 'DITL' (129) {
         EditText { enabled, "" };
 
         /* 25: Hint */
-        { 292, 12, 308, 364 },
-        StaticText { disabled, "Compact %: 0=off, 10-95=auto." }
+        { 292, 12, 308, 368 },
+        StaticText { disabled, "Max tok: 0=auto | Compact %: 0=off, 10-95=auto." }
     }
 };
 

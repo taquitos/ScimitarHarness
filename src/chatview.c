@@ -371,9 +371,17 @@ static void FormatTokShort(uint32_t n, char *out, size_t cap)
             snprintf(out, cap, "%lu.%luk", (unsigned long)(tenths / 10u),
                      (unsigned long)(tenths % 10u));
         }
-    } else {
+    } else if (n < 1000000u) {
         uint32_t k = (n + 500u) / 1000u;
         snprintf(out, cap, "%luk", (unsigned long)k);
+    } else {
+        uint32_t tenths = (n + 50000u) / 100000u;
+        if ((tenths % 10u) == 0) {
+            snprintf(out, cap, "%luM", (unsigned long)(tenths / 10u));
+        } else {
+            snprintf(out, cap, "%lu.%luM", (unsigned long)(tenths / 10u),
+                     (unsigned long)(tenths % 10u));
+        }
     }
 }
 

@@ -299,9 +299,13 @@ static Boolean BuildHTTPRequest(ScimitarClient *c)
     AppendLiteral(sHttpBody, cap, &bpos, "{\"model\":");
     AppendJSONString(sHttpBody, cap, &bpos, c->prefs.model);
 
-    snprintf(numBuf, sizeof(numBuf), ",\"stream\":true,\"max_tokens\":%u",
-             (unsigned)(c->prefs.maxTokens ? c->prefs.maxTokens : 512));
-    AppendLiteral(sHttpBody, cap, &bpos, numBuf);
+    if (c->prefs.maxTokens > 0) {
+        snprintf(numBuf, sizeof(numBuf), ",\"stream\":true,\"max_tokens\":%lu",
+                 (unsigned long)c->prefs.maxTokens);
+        AppendLiteral(sHttpBody, cap, &bpos, numBuf);
+    } else {
+        AppendLiteral(sHttpBody, cap, &bpos, ",\"stream\":true");
+    }
 
     if (c->prefs.reasoningEffort[0]) {
         AppendLiteral(sHttpBody, cap, &bpos, ",\"reasoning_effort\":");
@@ -340,8 +344,8 @@ static Boolean BuildCompactRequest(ScimitarClient *c)
     short bpos = 0;
     short cap = (short)sizeof(sHttpBody) - 1;
     short i;
-    uint16_t maxTok = c->prefs.maxTokens ? c->prefs.maxTokens : 512;
-    if (maxTok > 320) maxTok = 320;
+    uint32_t maxTok = c->prefs.maxTokens;
+    if (maxTok == 0 || maxTok > 1024u) maxTok = 1024u;
 
     AppendLiteral(sCompactTranscript, tcap, &tpos, "Conversation to compact:\r\r");
     for (i = 0; i < c->historyCount; i++) {
@@ -358,7 +362,7 @@ static Boolean BuildCompactRequest(ScimitarClient *c)
     AppendLiteral(sHttpBody, cap, &bpos, "{\"model\":");
     AppendJSONString(sHttpBody, cap, &bpos, c->prefs.model);
 
-    snprintf(numBuf, sizeof(numBuf), ",\"stream\":true,\"max_tokens\":%u", (unsigned)maxTok);
+    snprintf(numBuf, sizeof(numBuf), ",\"stream\":true,\"max_tokens\":%lu", (unsigned long)maxTok);
     AppendLiteral(sHttpBody, cap, &bpos, numBuf);
 
     if (c->prefs.reasoningEffort[0]) {
@@ -385,7 +389,7 @@ static Boolean BuildTitleRequest(ScimitarClient *c, const char *firstPrompt)
 
     AppendLiteral(sHttpBody, cap, &bpos, "{\"model\":");
     AppendJSONString(sHttpBody, cap, &bpos, c->prefs.model);
-    AppendLiteral(sHttpBody, cap, &bpos, ",\"stream\":true,\"max_tokens\":64");
+    AppendLiteral(sHttpBody, cap, &bpos, ",\"stream\":true,\"max_tokens\":128");
 
     /* Keep title generation snappy when reasoning_effort is configured */
     if (c->prefs.reasoningEffort[0]) {

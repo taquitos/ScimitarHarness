@@ -121,8 +121,16 @@ static void FormatTokBadge(uint32_t n, char *out, size_t cap)
             snprintf(out, cap, "%lu.%luk", (unsigned long)(tenths / 10u),
                      (unsigned long)(tenths % 10u));
         }
-    } else {
+    } else if (n < 1000000u) {
         snprintf(out, cap, "%luk", (unsigned long)((n + 500u) / 1000u));
+    } else {
+        uint32_t tenths = (n + 50000u) / 100000u;
+        if ((tenths % 10u) == 0) {
+            snprintf(out, cap, "%luM", (unsigned long)(tenths / 10u));
+        } else {
+            snprintf(out, cap, "%lu.%luM", (unsigned long)(tenths / 10u),
+                     (unsigned long)(tenths % 10u));
+        }
     }
 }
 
@@ -517,7 +525,7 @@ static void DoSettingsDialog(void)
     SetDlgText(dlg, kDlgModel, gClient.prefs.model);
     SetDlgText(dlg, kDlgApiKey, gClient.prefs.apiKey);
     SetDlgText(dlg, kDlgReasoning, gClient.prefs.reasoningEffort);
-    snprintf(tmp, sizeof(tmp), "%u", (unsigned)gClient.prefs.maxTokens);
+    snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)gClient.prefs.maxTokens);
     SetDlgText(dlg, kDlgMaxTokens, tmp);
     snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)gClient.prefs.contextWindow);
     SetDlgText(dlg, kDlgCtxWindow, tmp);
@@ -567,8 +575,14 @@ static void DoSettingsDialog(void)
         gClient.prefs.reasoningEffort[sizeof(gClient.prefs.reasoningEffort) - 1] = '\0';
 
         GetDlgText(dlg, kDlgMaxTokens, tmp, (short)sizeof(tmp));
-        val = strtol(tmp, NULL, 10);
-        if (val >= 16 && val <= 8192) gClient.prefs.maxTokens = (uint16_t)val;
+        if (tmp[0] == '\0') {
+            gClient.prefs.maxTokens = 0;
+        } else {
+            val = strtol(tmp, NULL, 10);
+            if (val == 0 || (val >= 16 && val <= 1000000)) {
+                gClient.prefs.maxTokens = (uint32_t)val;
+            }
+        }
 
         GetDlgText(dlg, kDlgCtxWindow, tmp, (short)sizeof(tmp));
         val = strtol(tmp, NULL, 10);

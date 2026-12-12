@@ -146,7 +146,7 @@ static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
         p->reasoningEffort[sizeof(p->reasoningEffort) - 1] = '\0';
     } else if (strcmp(key, "max_tokens") == 0) {
         long v = strtol(val, NULL, 10);
-        if (v >= 16 && v <= 8192) p->maxTokens = (uint16_t)v;
+        if (v == 0 || (v >= 16 && v <= 1000000)) p->maxTokens = (uint32_t)v;
     } else if (strcmp(key, "context_window") == 0) {
         long v = strtol(val, NULL, 10);
         if (v >= 256 && v <= 2000000) p->contextWindow = (uint32_t)v;
@@ -235,7 +235,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         "model=%s\r"
         "api_key=%s\r"
         "reasoning_effort=%s\r"
-        "max_tokens=%u\r"
+        "max_tokens=%lu\r"
         "context_window=%lu\r"
         "compact_pct=%u\r"
         "system_prompt=%s\r"
@@ -246,7 +246,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         p->model,
         p->apiKey,
         p->reasoningEffort,
-        (unsigned)p->maxTokens,
+        (unsigned long)p->maxTokens,
         (unsigned long)p->contextWindow,
         (unsigned)p->autoCompactPct,
         sysEsc,

@@ -19,7 +19,7 @@ typedef struct {
     char     model[PREFS_MODEL_MAX];
     char     apiKey[PREFS_KEY_MAX];
     char     reasoningEffort[PREFS_REASONING_MAX];
-    uint16_t maxTokens;
+    uint32_t maxTokens;      /* 0 = omit (server default), or 16..1000000 */
     uint32_t contextWindow;
     uint8_t  autoCompactPct; /* 0 = off, 10..95 = % threshold */
     char     systemPrompt[PREFS_SYSTEM_MAX];

@@ -103,9 +103,9 @@ humount
 
 ### 4. Configure Inside Mac OS
 
-1. Ensure the Mac's **TCP/IP** control panel is active (`Connect via: Ethernet`, DHCP or static IP).
+1. Ensure the Mac's **TCP/IP** control panel is active (`Connect via: Ethernet`, DHCP or static IP). Under Open Transport (Mac OS 7.5.3–9.x), switch TCP/IP to **Advanced** user mode (`Edit → User Mode...`), click **Options...**, and uncheck **Load only when needed** so `.IPP` MacTCP compatibility is always ready without launching a browser first.
 2. Launch **ScimitarHarness**.
-3. Open **File → Settings...** (`⌘,`) and configure your LAN host IP (or relay IP), port, endpoint path, model name, optional API key / reasoning effort, max tokens, context window, auto-compact %, system prompt, and harness prompt, then click **Save**.
+3. Open **File → Settings...** (`⌘,`) and configure your LAN host IP (or relay IP), port, endpoint path, model name, optional API key / reasoning effort, max tokens (`0` omits `max_tokens` to use the server default, or `16–1,000,000`), context window (`256–2,000,000`), auto-compact % (`0` = off, `10–95`), system prompt, and harness prompt, then click **Save**.
 4. Type a message in the bottom box and press **Return** to stream a response (or press `⌘M` / **File → Compact Context** to compact manually).
 
 Preferences are stored in plain text at `System Folder:Preferences:ScimitarHarness Prefs`:
