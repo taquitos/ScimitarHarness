@@ -34,6 +34,7 @@ typedef struct {
     Boolean  memoryEnabled;
     uint8_t  maxAgentTurns;  /* 1..20 */
     uint8_t  defaultMode;    /* ScimitarCoachMode */
+    Boolean  evidenceTagsEnabled; /* ask for [FACT]/[STEP]/... evidence tags */
     char     systemPrompt[PREFS_SYSTEM_MAX];
     char     harnessPrompt[PREFS_HARNESS_MAX];
 } ScimitarPrefs;

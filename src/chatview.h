@@ -13,8 +13,18 @@ typedef enum {
     CHAT_ROLE_USER,
     CHAT_ROLE_ASSISTANT,
     CHAT_ROLE_TOOL,
-    CHAT_ROLE_ERROR
+    CHAT_ROLE_ERROR,
+    CHAT_ROLE_VERIFY   /* appended last: keeps serialized 0..4 bubbleRole values stable */
 } ChatRole;
+
+/* Evidence tag kinds detected at the start of a paragraph in assistant/verify bubbles */
+enum {
+    CHAT_TAG_NONE = 0,
+    CHAT_TAG_FACT,
+    CHAT_TAG_STEP,
+    CHAT_TAG_ASSUMPTION,
+    CHAT_TAG_CHECK
+};
 
 #define CHAT_MAX_BUBBLES     28
 #define CHAT_MAX_TEXT        2048
@@ -38,7 +48,10 @@ typedef struct {
 typedef struct {
     short offset;
     short len;
-    short widthPx;
+    short widthPx;        /* text width only (excludes the tag accent inset) */
+    uint8_t tagPrefixLen; /* chars from offset through "]" when isTagStart */
+    uint8_t tagKind;      /* CHAT_TAG_* for the paragraph this line belongs to */
+    uint8_t isTagStart;   /* 1 when the line begins with the [TAG] prefix */
 } ChatLine;
 
 typedef struct {
@@ -68,6 +81,7 @@ typedef struct {
 
     short           bubbleCount;
     short           activeAssistantIdx; /* -1 when none streaming */
+    Boolean         activeIsVerify;     /* active streaming bubble is a /check verification */
     int32_t         totalHeight;
     int32_t         scrollY;
 
@@ -100,6 +114,7 @@ void    ChatView_FinishBatch(ChatView *cv);
 
 short   ChatView_AddBubble(ChatView *cv, ChatRole role, const char *text);
 void    ChatView_BeginAssistant(ChatView *cv);
+void    ChatView_BeginVerify(ChatView *cv);
 void    ChatView_AppendAssistant(ChatView *cv, const char *text, short len);
 void    ChatView_EndAssistant(ChatView *cv, Boolean ok, const char *errMsg);
 

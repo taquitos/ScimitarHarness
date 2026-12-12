@@ -23,7 +23,8 @@ typedef enum {
 typedef enum {
     SCIM_OP_CHAT = 0,
     SCIM_OP_COMPACT,
-    SCIM_OP_TITLE
+    SCIM_OP_TITLE,
+    SCIM_OP_CHECK
 } ScimitarOp;
 
 typedef enum {
@@ -171,6 +172,11 @@ void    Scimitar_ImportHistory(ScimitarClient *c, const ScimitarHistoryState *in
 Boolean Scimitar_StartChat(ScimitarClient *c, const char *prompt,
                            char *errOut, short errOutSize);
 Boolean Scimitar_StartCompact(ScimitarClient *c, char *errOut, short errOutSize);
+/* /check: ask the model (or the relay's critic) to verify the latest assistant
+ * reply. The verifier's answer streams via onToken/onDone but is NOT stored
+ * in c->history. focusClaim may be NULL/empty. */
+Boolean Scimitar_SendCheck(ScimitarClient *c, const char *focusClaim,
+                           char *errOut, short errOutSize);
 Boolean Scimitar_StartTitle(ScimitarClient *c, const char *firstPrompt,
                             char *errOut, short errOutSize);
 void    Scimitar_MakeFallbackTitle(const char *prompt, char *out, short outSize);

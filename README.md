@@ -22,7 +22,7 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
 - **Skills with Progressive Disclosure & `/slash` Commands (`src/skills.c`, `src/main.c`)**:
   - Auto-creates `System Folder:Preferences:ScimitarHarness Skills` and seeds 3 SimpleText starter skills (`mac-organizer`, `retro-coder`, `note-taker`). Drop any `.txt`/`.md` skill file (with optional `---` `name:`/`description:` frontmatter) into that folder and run `/skills` to reload.
   - Only the compact name + 1-line description catalog is advertised in the system prompt; full skill instructions are loaded on demand via `load_skill(name)` or `/skill <name> [prompt]` (or `/<skill-name> [prompt]`).
-  - Built-in slash commands: `/help`, `/skills`, `/skill <name> [prompt]`, `/memory`, `/remember <fact>`, `/forget`, `/new`, `/archive`, `/archived`, `/unarchive <n>`, `/clear`, `/compact`, `/export`, `/reasoning <effort>`, `/mode [coach|socratic|sparring|reference]`.
+  - Built-in slash commands: `/help`, `/skills`, `/skill <name> [prompt]`, `/memory`, `/remember <fact>`, `/forget`, `/new`, `/archive`, `/archived`, `/unarchive <n>`, `/clear`, `/compact`, `/export`, `/reasoning <effort>`, `/mode [coach|socratic|sparring|reference]`, `/check [claim]`.
 - **Persistent Chat Sessions, Archiving, Export & Long-Term Memory (`src/chatstore.c`, `src/memory.c`)**:
   - Automatically saves active chats (titles, conversation history, bubbles, and context stats) to `System Folder:Preferences:ScimitarHarness Chats` and restores them across quits and reboots.
   - **Chat Archiving**: move completed chats out of the active sidebar into `System Folder:Preferences:ScimitarHarness Archive` (up to 32 disk-backed sessions with zero RAM overhead) via the sidebar **Archive** button, **File → Archive Chat** (`⌘R`), or `/archive`. Creating a 9th active chat also auto-archives the oldest active chat instead of discarding it.
@@ -60,8 +60,11 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
   - `context_window` size & `compact_pct` auto-compaction threshold (`0` = off, `10–95%`)
   - `tools` enable toggle, `max_turns` agent loop cap (`1–20`), `auto_approve_writes` toggle, and `memory` (long-term memory) toggle
   - Default coaching **Mode** (click-to-cycle: Coach / Socratic / Sparring / Reference; saved as `default_mode=`)
+  - **Evidence tags** checkbox (on by default; saved as `evidence_tags=1|0`; missing in older prefs files = on)
   - Custom system prompt & harness prompt
-- **Coaching modes (`/mode`)**: each chat has its own mode, shown as a tag in the status bar and sent on every request as `X-Scimitar-Mode: <coach|socratic|sparring|reference>` plus `X-Scimitar-Op: <chat|title|compact>`. Use `/mode` to show the current mode or `/mode <coach|socratic|sparring|reference>` (`ref` is accepted as an alias) to change it for the active chat; new chats start from the **Settings...** default. The mode is stored with the chat, and existing chat/archive files from older builds load unchanged using the default mode. The relay turns the mode into a coaching system prompt (see below).
+- **Coaching modes (`/mode`)**: each chat has its own mode, shown as a tag in the status bar and sent on every request as `X-Scimitar-Mode: <coach|socratic|sparring|reference>` plus `X-Scimitar-Op: <chat|title|compact|check>` and `X-Scimitar-Evidence: <1|0>` (the **Evidence tags** Settings toggle). Use `/mode` to show the current mode or `/mode <coach|socratic|sparring|reference>` (`ref` is accepted as an alias) to change it for the active chat; new chats start from the **Settings...** default. The mode is stored with the chat, and existing chat/archive files from older builds load unchanged using the default mode. The relay turns the mode into a coaching system prompt (see below).
+- **Evidence tags**: when **Evidence tags** is enabled in **Settings...**, every request carries `X-Scimitar-Evidence: 1` so a relay running with `--evidence-tags auto|on` can ask the model to start paragraphs with `[FACT]`, `[STEP]`, `[ASSUMPTION]`, or `[CHECK]`. Assistant and Verification bubbles render each tagged paragraph with a tinted row, a 3px left accent bar, and a colored tag prefix (`[FACT]` blue, `[STEP]` indigo, `[ASSUMPTION]` amber, `[CHECK]` green). Tags are plain text, matched case-insensitively at the start of a paragraph; untagged text and models that ignore the tags render exactly as before.
+- **Verification (`/check [claim]`)**: runs a skeptical second pass over the latest assistant reply and streams the result into an amber **Verification** bubble. `/check` verifies the whole reply; `/check <claim>` focuses the verifier on one specific claim. The request is sent with `X-Scimitar-Op: check` and carries the original question plus the reply (and optional claim). With `scimitar_relay.py` the relay swaps in its critic prompt and optional `--critic-model`; without a relay a built-in fallback verifier prompt is used. The verification is shown and saved/exported with the chat (as `Verification`) but is **not** added to the conversation history, so normal chat context and repeated `/check` calls keep referencing the real assistant reply. With no assistant reply yet, `/check` explains that nothing is available to check.
 - **Optional LAN HTTP/HTTPS relay (`relay/scimitar_relay.py`)**: zero-dependency Python 3 bridge so classic 68k Macs without modern TLS (or without storing API keys on the Mac) can talk to HTTPS APIs, authenticated backends, or loopback SSH tunnels.
 
 ## Quick Start
@@ -109,6 +112,12 @@ Coaching policy options (applied by the relay using the client's `X-Scimitar-Mod
 - `--coach-policy-file <path>` (`SCIMITAR_COACH_POLICY_FILE`): load a custom policy text from a file instead of a preset.
 - `--coach-policy-lock` (`SCIMITAR_COACH_POLICY_LOCK`): prevent clients from weakening the relay's base policy via `X-Scimitar-Mode`.
 
+Evidence and verification options:
+
+- `--evidence-tags <auto|on|off>` (`SCIMITAR_EVIDENCE_TAGS`): `auto` (default) adds the `[FACT]`/`[STEP]`/`[ASSUMPTION]`/`[CHECK]` tagging contract only when the client sends `X-Scimitar-Evidence: 1`; `on` adds it unless the client opts out (or the policy is locked); `off` never adds it.
+- `--critic-model <model>` (`SCIMITAR_CRITIC_MODEL`): optional model used for `/check` verification requests (`X-Scimitar-Op: check`); defaults to the request's model.
+- `POST /v1/scimitar/check` is also accepted (even under `--coach-policy-lock`) with either OpenAI `messages` or `{"user_prompt", "assistant_reply", "claim"}` and is forwarded to the upstream chat completions endpoint. On every check request the relay drops client `system`/`developer`/`tool` messages and `tools`/`tool_choice`/`functions`, so its critic prompt is the only system message. The critic only audits an existing reply and won't solve new questions. With `--coach-policy-lock` and an active policy, the client's turns are also flattened into one labelled "material to audit" user message.
+
 ### 3. Deploy to Your Classic Mac
 
 **Option A — Over-the-air via a classic Mac web browser (no disk/SD swap):**
@@ -152,6 +161,7 @@ max_tokens=512
 context_window=32768
 compact_pct=75
 default_mode=coach
+evidence_tags=1
 system_prompt=You are a helpful assistant running inside a classic Macintosh app. Reply in concise plain text without markdown formatting.
 harness_prompt=Session context: You are assisting a user through ScimitarHarness on a classic 68k Macintosh. Keep answers clear, direct, and plain text (no markdown tables or code fences). Track key facts across turns.
 ```

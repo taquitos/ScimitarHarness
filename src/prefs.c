@@ -132,6 +132,7 @@ void Prefs_SetDefaults(ScimitarPrefs *p)
     p->memoryEnabled = true;
     p->maxAgentTurns = 6;
     p->defaultMode = SCIM_MODE_COACH;
+    p->evidenceTagsEnabled = true;
     strncpy(p->systemPrompt,
             "You are a helpful assistant running inside a classic Macintosh app. "
             "Reply in concise plain text without markdown formatting.",
@@ -230,6 +231,8 @@ static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
     } else if (strcmp(key, "default_mode") == 0) {
         uint8_t m;
         if (Prefs_ParseMode(val, &m)) p->defaultMode = m;
+    } else if (strcmp(key, "evidence_tags") == 0) {
+        p->evidenceTagsEnabled = (strtol(val, NULL, 10) != 0);
     } else if (strcmp(key, "system_prompt") == 0) {
         DecodeEscapedValue(val, p->systemPrompt, sizeof(p->systemPrompt));
     } else if (strcmp(key, "harness_prompt") == 0) {
@@ -320,6 +323,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         "memory=%u\r"
         "max_turns=%u\r"
         "default_mode=%s\r"
+        "evidence_tags=%u\r"
         "system_prompt=%s\r"
         "harness_prompt=%s\r",
         p->host,
@@ -336,6 +340,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         (unsigned)(p->memoryEnabled ? 1 : 0),
         (unsigned)p->maxAgentTurns,
         Prefs_ModeWireName(p->defaultMode),
+        (unsigned)(p->evidenceTagsEnabled ? 1 : 0),
         sysEsc,
         harnEsc);
 

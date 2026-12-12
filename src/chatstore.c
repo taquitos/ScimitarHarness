@@ -332,7 +332,9 @@ static void UnpackSessionIntoView(const ChatSession *sess, ChatView *cv)
     ChatView_ClearNoDraw(cv);
     for (i = 0; i < sess->bubbleCount; i++) {
         const char *txt = sess->pool + sess->bubbleOff[i];
-        ChatView_AddBubbleNoDraw(cv, (ChatRole)sess->bubbleRole[i], txt);
+        ChatRole role = (sess->bubbleRole[i] <= (uint8_t)CHAT_ROLE_VERIFY)
+                        ? (ChatRole)sess->bubbleRole[i] : CHAT_ROLE_SYSTEM;
+        ChatView_AddBubbleNoDraw(cv, role, txt);
     }
     ChatView_FinishBatch(cv);
 }
@@ -862,6 +864,7 @@ static void WriteExportBubble(short refNum, ChatRole role, const char *text, sho
     else if (role == CHAT_ROLE_ASSISTANT) tag = "Assistant";
     else if (role == CHAT_ROLE_TOOL) tag = "Tool";
     else if (role == CHAT_ROLE_ERROR) tag = "Error";
+    else if (role == CHAT_ROLE_VERIFY) tag = "Verification";
 
     plen = (long)snprintf(prefix, sizeof(prefix), "[%s]\r", tag);
     FSWrite(refNum, &plen, prefix);

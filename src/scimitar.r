@@ -180,11 +180,15 @@ resource 'DITL' (129) {
         { 94, 402, 110, 546 },
         CheckBox { enabled, "Long-term memory" };
 
-        /* 31-32: Default coaching mode (click-to-cycle; x = 176..546 free for future options) */
+        /* 31-32: Default coaching mode (click-to-cycle; item 33 sits at x = 182..326) */
         { 116, 12, 132, 56 },
         StaticText { disabled, "Mode:" };
         { 113, 60, 133, 166 },
-        Button { enabled, "Coach" }
+        Button { enabled, "Coach" };
+
+        /* 33: Evidence tags toggle (x = 336..546 free for future options) */
+        { 115, 182, 131, 326 },
+        CheckBox { enabled, "Evidence tags" }
     }
 };
 

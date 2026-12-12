@@ -87,6 +87,7 @@
 #define kDlgMemoryChk      30
 #define kDlgModeLbl        31
 #define kDlgModeBtn        32
+#define kDlgEvidenceChk    33
 
 /* Tool Approval dialog item numbers */
 #define kApproveOnce       1
@@ -657,7 +658,9 @@ static Boolean HandleSlashCommand(const char *cmdLine, char *sendPromptOut, shor
             "/remember <fact>, /forget, /new, /archive, /archived, "
             "/unarchive <n>, /clear, /compact, /export, "
             "/reasoning <none|low|high|xhigh>, "
-            "/mode [coach|socratic|sparring|reference]");
+            "/mode [coach|socratic|sparring|reference], "
+            "/check [claim] (verify the last reply; tags: [FACT] [STEP] "
+            "[ASSUMPTION] [CHECK])");
         return true;
     }
     if (strcmp(verb, "/mode") == 0) {
@@ -746,6 +749,31 @@ static Boolean HandleSlashCommand(const char *cmdLine, char *sendPromptOut, shor
     }
     if (strcmp(verb, "/export") == 0) {
         ExportChatNow();
+        return true;
+    }
+    if (strcmp(verb, "/check") == 0) {
+        char errBuf[160];
+        if (gClient.state != SCIM_IDLE && gClient.activeOp != SCIM_OP_TITLE) {
+            ChatView_AddBubble(&gChatView, CHAT_ROLE_SYSTEM,
+                               "Busy: wait for the current reply to finish (or press Stop), then run /check.");
+            return true;
+        }
+        errBuf[0] = '\0';
+        /* Create the amber Verification bubble first so the pending caption reads "Verification" */
+        ChatView_BeginVerify(&gChatView);
+        if (!Scimitar_SendCheck(&gClient, arg, errBuf, (short)sizeof(errBuf))) {
+            Boolean noReply = (strncmp(errBuf, "No AI reply", 11) == 0);
+            char statusBuf[160];
+            ChatView_EndAssistant(&gChatView, true, NULL);
+            ChatView_AddBubble(&gChatView, noReply ? CHAT_ROLE_SYSTEM : CHAT_ROLE_ERROR,
+                               errBuf[0] ? errBuf : "Could not start /check.");
+            FormatReadyStatus(statusBuf, sizeof(statusBuf));
+            ChatView_SetState(&gChatView, SCIM_UI_READY, 0, statusBuf);
+            UpdateSendButton(false);
+            return true;
+        }
+        ChatStore_SaveActive(&gChatStore, &gClient, &gChatView);
+        UpdateSendButton(true);
         return true;
     }
     if (strcmp(verb, "/skills") == 0) {
@@ -1264,6 +1292,7 @@ static void DoSettingsDialog(void)
     SetDlgText(dlg, kDlgMaxTurns, tmp);
     SetDlgCheck(dlg, kDlgAutoApproveChk, gClient.prefs.autoApproveWrites);
     SetDlgCheck(dlg, kDlgMemoryChk, gClient.prefs.memoryEnabled);
+    SetDlgCheck(dlg, kDlgEvidenceChk, gClient.prefs.evidenceTagsEnabled);
     if (dlgMode > SCIM_MODE_REFERENCE) dlgMode = SCIM_MODE_COACH;
     SetDlgModeButtonTitle(dlg, dlgMode);
 
@@ -1301,6 +1330,8 @@ static void DoSettingsDialog(void)
             SetDlgCheck(dlg, kDlgAutoApproveChk, !GetDlgCheck(dlg, kDlgAutoApproveChk));
         } else if (itemHit == kDlgMemoryChk) {
             SetDlgCheck(dlg, kDlgMemoryChk, !GetDlgCheck(dlg, kDlgMemoryChk));
+        } else if (itemHit == kDlgEvidenceChk) {
+            SetDlgCheck(dlg, kDlgEvidenceChk, !GetDlgCheck(dlg, kDlgEvidenceChk));
         } else if (itemHit == kDlgModeBtn) {
             dlgMode = (uint8_t)((dlgMode + 1u) % 4u);
             SetDlgModeButtonTitle(dlg, dlgMode);
@@ -1381,6 +1412,7 @@ static void DoSettingsDialog(void)
         gClient.prefs.toolsEnabled = GetDlgCheck(dlg, kDlgToolsChk);
         gClient.prefs.autoApproveWrites = GetDlgCheck(dlg, kDlgAutoApproveChk);
         gClient.prefs.memoryEnabled = GetDlgCheck(dlg, kDlgMemoryChk);
+        gClient.prefs.evidenceTagsEnabled = GetDlgCheck(dlg, kDlgEvidenceChk);
         GetDlgText(dlg, kDlgMaxTurns, tmp, (short)sizeof(tmp));
         val = strtol(tmp, NULL, 10);
         if (val >= 1 && val <= 20) gClient.prefs.maxAgentTurns = (uint8_t)val;

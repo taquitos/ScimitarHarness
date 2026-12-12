@@ -23,6 +23,8 @@
 #define kSideHeaderH    24
 #define kSideFooterH    24
 #define kSideRowH       29
+#define kTagInset       6   /* left accent inset for evidence-tagged lines */
+#define kTagBarW        3
 
 /* Classic Mac Color QuickDraw palette (16-bit RGB components) */
 static RGBColor MakeRGB(uint8_t r, uint8_t g, uint8_t b)
@@ -52,12 +54,67 @@ static void ResetColors(void)
     SetBackRGB(255, 255, 255);
 }
 
+/* Detect "[FACT]" / "[STEP]" / "[ASSUMPTION]" / "[CHECK]" at text[pos] after optional
+ * leading spaces (case-insensitive). Returns CHAT_TAG_* and chars through "]" in *prefixLen. */
+static uint8_t DetectEvidenceTag(const char *text, short pos, short end, short *prefixLen)
+{
+    static const char *const kNames[4] = { "[FACT]", "[STEP]", "[ASSUMPTION]", "[CHECK]" };
+    short p = pos;
+    short k;
+
+    while (p < end && text[p] == ' ') p++;
+    if (p >= end || text[p] != '[') return CHAT_TAG_NONE;
+
+    for (k = 0; k < 4; k++) {
+        const char *n = kNames[k];
+        short j = 0;
+        while (n[j] && (short)(p + j) < end) {
+            char ch = text[p + j];
+            if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+            if (ch != n[j]) break;
+            j++;
+        }
+        if (n[j] == '\0') {
+            if (prefixLen) *prefixLen = (short)(p - pos + j);
+            return (uint8_t)(CHAT_TAG_FACT + k);
+        }
+    }
+    return CHAT_TAG_NONE;
+}
+
+static void TagColors(uint8_t kind, Boolean inVerify,
+                      uint8_t bar[3], uint8_t tint[3])
+{
+    switch (kind) {
+    case CHAT_TAG_FACT:
+        bar[0] = 36;  bar[1] = 98;  bar[2] = 170;
+        tint[0] = 218; tint[1] = 231; tint[2] = 248;
+        break;
+    case CHAT_TAG_STEP:
+        bar[0] = 74;  bar[1] = 84;  bar[2] = 128;
+        tint[0] = 224; tint[1] = 228; tint[2] = 242;
+        break;
+    case CHAT_TAG_ASSUMPTION:
+        bar[0] = 150; bar[1] = 84;  bar[2] = 6;   /* darker amber: >=4.5:1 on tint */
+        if (inVerify) { tint[0] = 250; tint[1] = 232; tint[2] = 192; }
+        else          { tint[0] = 253; tint[1] = 241; tint[2] = 212; }
+        break;
+    default: /* CHAT_TAG_CHECK */
+        bar[0] = 16;  bar[1] = 112; bar[2] = 82;  /* >=4.5:1 on mint tint */
+        tint[0] = 216; tint[1] = 243; tint[2] = 232;
+        break;
+    }
+}
+
 /* Measure wrapped lines for a bubble using Geneva 10pt in current GrafPort */
 static void LayoutBubble(ChatBubble *b)
 {
     short pos = 0;
     short maxLineW = 0;
     short maxW = (b->role == CHAT_ROLE_SYSTEM) ? 356 : kMaxTextWidth;
+    Boolean allowTags = (b->role == CHAT_ROLE_ASSISTANT || b->role == CHAT_ROLE_VERIFY);
+    Boolean paraStart = true;
+    uint8_t paraTag = CHAT_TAG_NONE;
 
     TextFont(kFontGeneva);
     TextSize(kBubbleFontSize);
@@ -69,6 +126,9 @@ static void LayoutBubble(ChatBubble *b)
         b->lines[0].offset = 0;
         b->lines[0].len = 0;
         b->lines[0].widthPx = 0;
+        b->lines[0].tagKind = CHAT_TAG_NONE;
+        b->lines[0].isTagStart = 0;
+        b->lines[0].tagPrefixLen = 0;
         b->lineCount = 1;
         b->bubbleW = 48;
         b->bubbleH = kLineHeight + kPadY * 2;
@@ -83,17 +143,32 @@ static void LayoutBubble(ChatBubble *b)
         short curLen = 0;
         short curW = 0;
         Boolean hitCR = false;
+        short lineMaxW = maxW;
+        uint8_t tagKind = CHAT_TAG_NONE;
+        uint8_t isTagStart = 0;
+        short tagPrefix = 0;
+
+        if (allowTags) {
+            if (paraStart) {
+                paraTag = DetectEvidenceTag(b->text, pos, b->textLen, &tagPrefix);
+                isTagStart = (paraTag != CHAT_TAG_NONE) ? 1 : 0;
+            }
+            tagKind = paraTag;
+            if (tagKind != CHAT_TAG_NONE) lineMaxW = (short)(maxW - kTagInset);
+        }
 
         while (pos < b->textLen) {
             char ch = b->text[pos];
             short cw;
             if (ch == '\r' || ch == '\n') {
                 pos++;
+                /* Treat a CR LF pair as one paragraph break (no phantom blank line) */
+                if (ch == '\r' && pos < b->textLen && b->text[pos] == '\n') pos++;
                 hitCR = true;
                 break;
             }
             cw = TextWidth((Ptr)b->text, lineStart, (short)(curLen + 1));
-            if (cw > maxW && curLen > 0) {
+            if (cw > lineMaxW && curLen > 0) {
                 if (lastSpace > lineStart) {
                     curLen = (short)(lastSpace - lineStart);
                     curW = lastSpaceW;
@@ -119,14 +194,24 @@ static void LayoutBubble(ChatBubble *b)
         b->lines[b->lineCount].offset = lineStart;
         b->lines[b->lineCount].len = curLen;
         b->lines[b->lineCount].widthPx = curW;
-        if (curW > maxLineW) maxLineW = curW;
+        b->lines[b->lineCount].tagKind = tagKind;
+        b->lines[b->lineCount].isTagStart = isTagStart;
+        b->lines[b->lineCount].tagPrefixLen = (uint8_t)((tagPrefix > 255) ? 0 : tagPrefix);
+        {
+            short fullW = (tagKind != CHAT_TAG_NONE) ? (short)(curW + kTagInset) : curW;
+            if (fullW > maxLineW) maxLineW = fullW;
+        }
         b->lineCount++;
+        paraStart = hitCR;
 
         /* If text ended right on a CR, add an empty trailing line only while streaming */
         if (hitCR && pos == b->textLen && b->lineCount < CHAT_MAX_LINES) {
             b->lines[b->lineCount].offset = pos;
             b->lines[b->lineCount].len = 0;
             b->lines[b->lineCount].widthPx = 0;
+            b->lines[b->lineCount].tagKind = CHAT_TAG_NONE;
+            b->lines[b->lineCount].isTagStart = 0;
+            b->lines[b->lineCount].tagPrefixLen = 0;
             b->lineCount++;
         }
     }
@@ -136,6 +221,9 @@ static void LayoutBubble(ChatBubble *b)
         b->lines[0].offset = 0;
         b->lines[0].len = 0;
         b->lines[0].widthPx = 0;
+        b->lines[0].tagKind = CHAT_TAG_NONE;
+        b->lines[0].isTagStart = 0;
+        b->lines[0].tagPrefixLen = 0;
     }
 
     b->bubbleW = (short)(maxLineW + kPadX * 2);
@@ -182,7 +270,7 @@ static void ReflowAll(ChatView *cv)
             LayoutBubble(b);
         }
         if (b->role == CHAT_ROLE_USER || b->role == CHAT_ROLE_ASSISTANT ||
-            b->role == CHAT_ROLE_TOOL) {
+            b->role == CHAT_ROLE_TOOL || b->role == CHAT_ROLE_VERIFY) {
             y += kLabelHeight;
         }
         b->topY = (short)y;
@@ -427,7 +515,17 @@ static void DrawPendingBubble(const ChatView *cv, short localTopY)
     TextFace(0);
     SetForeRGB(108, 118, 132);
     MoveTo((short)(bx + 4), labelY);
-    if (cv->uiState == SCIM_UI_THINKING) {
+    if (cv->activeIsVerify &&
+        (cv->uiState == SCIM_UI_CONNECTING || cv->uiState == SCIM_UI_WORKING ||
+         cv->uiState == SCIM_UI_THINKING)) {
+        SetForeRGB(150, 88, 10);
+        if (cv->uiState == SCIM_UI_THINKING) {
+            DrawString("\pVerification (thinking)");
+            bw = 186;
+        } else {
+            DrawString("\pVerification");
+        }
+    } else if (cv->uiState == SCIM_UI_THINKING) {
         DrawString("\pAssistant (thinking)");
         bw = 186;
     } else if (cv->uiState == SCIM_UI_TOOL) {
@@ -634,9 +732,11 @@ static void RenderChatContents(ChatView *cv, short viewW, short viewH)
                 }
             }
         } else {
-            /* Assistant, Tool, or Error bubble on the LEFT */
+            /* Assistant, Verification, Tool, or Error bubble on the LEFT */
             Boolean isErr = (b->role == CHAT_ROLE_ERROR);
             Boolean isTool = (b->role == CHAT_ROLE_TOOL);
+            Boolean isVerify = (b->role == CHAT_ROLE_VERIFY);
+            uint8_t bodyR = 18, bodyG = 22, bodyB = 28;
             short bx = kMarginX;
             SetRect(&bRect, bx, localTop, (short)(bx + b->bubbleW), (short)(localTop + b->bubbleH));
 
@@ -648,6 +748,10 @@ static void RenderChatContents(ChatView *cv, short viewW, short viewH)
                     SetForeRGB(38, 126, 108);
                     MoveTo((short)(bRect.left + 4), (short)(localTop - 3));
                     DrawString("\pTool");
+                } else if (isVerify) {
+                    SetForeRGB(150, 88, 10);
+                    MoveTo((short)(bRect.left + 4), (short)(localTop - 3));
+                    DrawString("\pVerification");
                 } else {
                     SetForeRGB(108, 118, 132);
                     MoveTo((short)(bRect.left + 4), (short)(localTop - 3));
@@ -661,20 +765,57 @@ static void RenderChatContents(ChatView *cv, short viewW, short viewH)
             } else if (isTool) {
                 DrawBubbleBox(&bRect, false, 232, 246, 242, 76, 152, 134);
                 SetForeRGB(20, 74, 62);
+            } else if (isVerify) {
+                DrawBubbleBox(&bRect, false, 255, 246, 222, 206, 146, 36);
+                bodyR = 58; bodyG = 36; bodyB = 6;
+                SetForeRGB(bodyR, bodyG, bodyB);
             } else {
                 DrawBubbleBox(&bRect, false, 230, 234, 242, 148, 158, 176);
-                SetForeRGB(18, 22, 28);
+                SetForeRGB(bodyR, bodyG, bodyB);
             }
 
             TextFont(kFontGeneva);
             TextSize(kBubbleFontSize);
             TextFace(0);
             for (li = 0; li < b->lineCount; li++) {
+                const ChatLine *ln = &b->lines[li];
                 short tx = (short)(bRect.left + kPadX);
                 short ty = (short)(bRect.top + kPadY + li * kLineHeight + kLineAscent);
-                MoveTo(tx, ty);
-                if (b->lines[li].len > 0) {
-                    DrawText((Ptr)b->text, b->lines[li].offset, b->lines[li].len);
+                short rest = ln->len;
+                short restOff = ln->offset;
+
+                if (ln->tagKind != CHAT_TAG_NONE) {
+                    uint8_t barRGB[3], tintRGB[3];
+                    Rect row, bar;
+                    TagColors(ln->tagKind, isVerify, barRGB, tintRGB);
+
+                    /* Subtle tinted row backdrop + crisp 3px left accent bar */
+                    SetRect(&row, (short)(bRect.left + kPadX - 2),
+                            (short)(bRect.top + kPadY + li * kLineHeight),
+                            (short)(bRect.right - kPadX + 3),
+                            (short)(bRect.top + kPadY + (li + 1) * kLineHeight));
+                    SetForeRGB(tintRGB[0], tintRGB[1], tintRGB[2]);
+                    PaintRect(&row);
+                    bar = row;
+                    bar.right = (short)(bar.left + kTagBarW);
+                    SetForeRGB(barRGB[0], barRGB[1], barRGB[2]);
+                    PaintRect(&bar);
+
+                    tx = (short)(tx + kTagInset);
+                    MoveTo(tx, ty);
+                    if (ln->isTagStart && ln->tagPrefixLen > 0 && ln->tagPrefixLen <= ln->len) {
+                        /* High-contrast accent color on the [TAG] prefix */
+                        SetForeRGB(barRGB[0], barRGB[1], barRGB[2]);
+                        DrawText((Ptr)b->text, ln->offset, ln->tagPrefixLen);
+                        rest = (short)(ln->len - ln->tagPrefixLen);
+                        restOff = (short)(ln->offset + ln->tagPrefixLen);
+                    }
+                    SetForeRGB(bodyR, bodyG, bodyB);
+                } else {
+                    MoveTo(tx, ty);
+                }
+                if (rest > 0) {
+                    DrawText((Ptr)b->text, restOff, rest);
                 }
             }
 
@@ -685,6 +826,7 @@ static void RenderChatContents(ChatView *cv, short viewW, short viewH)
                 short cx = (short)(bRect.left + kPadX + b->lines[last].widthPx + 2);
                 short cy = (short)(bRect.top + kPadY + last * kLineHeight + 1);
                 Rect caret;
+                if (b->lines[last].tagKind != CHAT_TAG_NONE) cx = (short)(cx + kTagInset);
                 if (cx + 3 < bRect.right - 2) {
                     SetForeRGB(38, 102, 184);
                     SetRect(&caret, cx, cy, (short)(cx + 3), (short)(cy + 11));
@@ -1191,6 +1333,7 @@ void ChatView_ClearNoDraw(ChatView *cv)
 {
     cv->bubbleCount = 0;
     cv->activeAssistantIdx = -1;
+    cv->activeIsVerify = false;
     cv->totalHeight = 0;
     cv->scrollY = 0;
 }
@@ -1263,7 +1406,15 @@ short ChatView_AddBubble(ChatView *cv, ChatRole role, const char *text)
 
 void ChatView_BeginAssistant(ChatView *cv)
 {
+    cv->activeIsVerify = false;
     cv->activeAssistantIdx = ChatView_AddBubble(cv, CHAT_ROLE_ASSISTANT, "");
+}
+
+void ChatView_BeginVerify(ChatView *cv)
+{
+    short idx = ChatView_AddBubble(cv, CHAT_ROLE_VERIFY, "");
+    cv->activeAssistantIdx = idx;
+    cv->activeIsVerify = true;
 }
 
 void ChatView_AppendAssistant(ChatView *cv, const char *text, short len)
@@ -1298,6 +1449,7 @@ void ChatView_EndAssistant(ChatView *cv, Boolean ok, const char *errMsg)
         }
     }
     cv->activeAssistantIdx = -1;
+    cv->activeIsVerify = false;
 
     if (!ok && errMsg && errMsg[0]) {
         ChatView_AddBubble(cv, CHAT_ROLE_ERROR, errMsg);
@@ -1560,7 +1712,8 @@ Boolean ChatView_CopyLastReply(const ChatView *cv)
 {
     short i;
     for (i = (short)(cv->bubbleCount - 1); i >= 0; i--) {
-        if (cv->bubbles[i].role == CHAT_ROLE_ASSISTANT && cv->bubbles[i].textLen > 0) {
+        if ((cv->bubbles[i].role == CHAT_ROLE_ASSISTANT ||
+             cv->bubbles[i].role == CHAT_ROLE_VERIFY) && cv->bubbles[i].textLen > 0) {
             ZeroScrap();
             PutScrap(cv->bubbles[i].textLen, 'TEXT', (Ptr)cv->bubbles[i].text);
             return true;
