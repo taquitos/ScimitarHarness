@@ -279,9 +279,13 @@ static void AppendLiteral(char *dst, short cap, short *pos, const char *s)
     }
 }
 
-static Boolean WrapHTTPPost(ScimitarClient *c, const char *body, short bpos)
+/* op is passed explicitly: activeOp is only updated later in OpenPreparedRequest */
+static Boolean WrapHTTPPost(ScimitarClient *c, ScimitarOp op, const char *body, short bpos)
 {
     const char *path = c->prefs.path[0] == '/' ? c->prefs.path : "/v1/chat/completions";
+    const char *modeName = Prefs_ModeWireName(c->activeMode);
+    const char *opName = (op == SCIM_OP_COMPACT) ? "compact"
+                       : (op == SCIM_OP_TITLE) ? "title" : "chat";
     int hdrLen;
 
     if (c->prefs.apiKey[0]) {
@@ -290,22 +294,27 @@ static Boolean WrapHTTPPost(ScimitarClient *c, const char *body, short bpos)
             "POST %s HTTP/1.0\r\n"
             "Host: %s:%u\r\n"
             "Authorization: Bearer %s\r\n"
+            "X-Scimitar-Mode: %s\r\n"
+            "X-Scimitar-Op: %s\r\n"
             "Content-Type: application/json\r\n"
             "Content-Length: %d\r\n"
             "Connection: close\r\n"
             "\r\n",
             path, c->prefs.host, (unsigned)c->prefs.port,
-            c->prefs.apiKey, (int)bpos);
+            c->prefs.apiKey, modeName, opName, (int)bpos);
     } else {
         hdrLen = snprintf(
             c->reqBuf, sizeof(c->reqBuf),
             "POST %s HTTP/1.0\r\n"
             "Host: %s:%u\r\n"
+            "X-Scimitar-Mode: %s\r\n"
+            "X-Scimitar-Op: %s\r\n"
             "Content-Type: application/json\r\n"
             "Content-Length: %d\r\n"
             "Connection: close\r\n"
             "\r\n",
-            path, c->prefs.host, (unsigned)c->prefs.port, (int)bpos);
+            path, c->prefs.host, (unsigned)c->prefs.port,
+            modeName, opName, (int)bpos);
     }
 
     if (hdrLen <= 0 || hdrLen + bpos >= (int)sizeof(c->reqBuf)) {
@@ -432,7 +441,7 @@ static Boolean BuildHTTPRequest(ScimitarClient *c)
     AppendLiteral(sHttpBody, cap, &bpos, "]}");
     sHttpBody[bpos] = '\0';
 
-    return WrapHTTPPost(c, sHttpBody, bpos);
+    return WrapHTTPPost(c, SCIM_OP_CHAT, sHttpBody, bpos);
 }
 
 static Boolean BuildCompactRequest(ScimitarClient *c)
@@ -488,7 +497,7 @@ static Boolean BuildCompactRequest(ScimitarClient *c)
     AppendLiteral(sHttpBody, cap, &bpos, "}]}");
     sHttpBody[bpos] = '\0';
 
-    return WrapHTTPPost(c, sHttpBody, bpos);
+    return WrapHTTPPost(c, SCIM_OP_COMPACT, sHttpBody, bpos);
 }
 
 static Boolean BuildTitleRequest(ScimitarClient *c, const char *firstPrompt)
@@ -516,7 +525,7 @@ static Boolean BuildTitleRequest(ScimitarClient *c, const char *firstPrompt)
     AppendLiteral(sHttpBody, cap, &bpos, "}]}");
     sHttpBody[bpos] = '\0';
 
-    return WrapHTTPPost(c, sHttpBody, bpos);
+    return WrapHTTPPost(c, SCIM_OP_TITLE, sHttpBody, bpos);
 }
 
 static void SanitizeTitle(const char *raw, char *out, short outSize)
@@ -1370,6 +1379,7 @@ void Scimitar_Init(ScimitarClient *c, const ScimitarPrefs *prefs,
     c->prefs = *prefs;
     c->uiState = SCIM_UI_READY;
     c->activeOp = SCIM_OP_CHAT;
+    c->activeMode = prefs->defaultMode;
     c->needsHarnessPrompt = true;
     c->onState = onState;
     c->onToken = onToken;

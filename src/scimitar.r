@@ -10,15 +10,18 @@ resource 'MENU' (128) {
 resource 'MENU' (129) {
     129, textMenuProc, allEnabled, enabled, "File",
     {
-        "New Chat",        noIcon, "N", noMark, plain;
-        "Clear Chat",      noIcon, "K", noMark, plain;
-        "Delete Chat",     noIcon, "D", noMark, plain;
-        "Compact Context", noIcon, "M", noMark, plain;
-        "Export Chat...",  noIcon, "E", noMark, plain;
-        "-",               noIcon, noKey, noMark, plain;
-        "Settings...",     noIcon, ",", noMark, plain;
-        "-",               noIcon, noKey, noMark, plain;
-        "Quit",            noIcon, "Q", noMark, plain
+        "New Chat",          noIcon, "N", noMark, plain;
+        "Archive Chat",      noIcon, "R", noMark, plain;
+        "Archived Chats...", noIcon, "L", noMark, plain;
+        "Clear Chat",        noIcon, "K", noMark, plain;
+        "Delete Chat",       noIcon, "D", noMark, plain;
+        "-",                 noIcon, noKey, noMark, plain;
+        "Compact Context",   noIcon, "M", noMark, plain;
+        "Export Chat...",    noIcon, "E", noMark, plain;
+        "-",                 noIcon, noKey, noMark, plain;
+        "Settings...",       noIcon, ",", noMark, plain;
+        "-",                 noIcon, noKey, noMark, plain;
+        "Quit",              noIcon, "Q", noMark, plain
     }
 };
 
@@ -44,26 +47,34 @@ resource 'WIND' (128) {
     noAutoCenter
 };
 
-/* About alert */
+/* About alert (480x146, fits cleanly inside 640x360) */
 resource 'ALRT' (128) {
-    { 70, 110, 200, 530 },
+    { 66, 80, 212, 560 },
     128,
     { OK, visible, silent; OK, visible, silent; OK, visible, silent; OK, visible, silent },
     noAutoCenter
 };
 
+/* Empty alert color table -> full Color QuickDraw CGrafPort for cicn 128 */
+data 'actb' (128) {
+    $"0000 0000 0000 FFFF"
+};
+
 resource 'DITL' (128) {
     {
-        { 94, 326, 114, 404 },
+        { 112, 386, 132, 464 },
         Button { enabled, "OK" };
 
-        { 12, 16, 86, 404 },
+        { 12, 62, 102, 464 },
         StaticText { disabled,
             "ScimitarHarness 1.1\r"
             "Classic 68k MacTCP OpenAI-compatible AI harness.\r"
             "Return: send | Cmd-.: stop | Cmd-M: compact | Cmd-,: Settings\r"
             "Prefs: System Folder:Preferences:ScimitarHarness Prefs"
-        }
+        };
+
+        { 16, 16, 48, 48 },
+        Icon { disabled, 128 }
     }
 };
 
@@ -139,15 +150,15 @@ resource 'DITL' (129) {
         EditText { enabled, "75" };
 
         /* 21-22: System Prompt */
-        { 116, 12, 132, 546 },
+        { 138, 12, 154, 546 },
         StaticText { disabled, "System Prompt (leave blank to omit):" };
-        { 135, 12, 183, 546 },
+        { 156, 12, 196, 546 },
         EditText { enabled, "" };
 
         /* 23-24: Harness Prompt (custom TEHandle UserItem -> supports up to 1024 chars) */
-        { 190, 12, 206, 546 },
+        { 202, 12, 218, 546 },
         StaticText { disabled, "Harness Prompt (1st msg & after compaction):" };
-        { 209, 12, 279, 546 },
+        { 220, 12, 282, 546 },
         UserItem { enabled };
 
         /* 25: Hint */
@@ -167,7 +178,13 @@ resource 'DITL' (129) {
         CheckBox { enabled, "Auto-approve writes" };
 
         { 94, 402, 110, 546 },
-        CheckBox { enabled, "Long-term memory" }
+        CheckBox { enabled, "Long-term memory" };
+
+        /* 31-32: Default coaching mode (click-to-cycle; x = 176..546 free for future options) */
+        { 116, 12, 132, 56 },
+        StaticText { disabled, "Mode:" };
+        { 113, 60, 133, 166 },
+        Button { enabled, "Coach" }
     }
 };
 
@@ -203,6 +220,50 @@ resource 'DITL' (130) {
         /* 6: Arguments / preview */
         { 64, 14, 138, 410 },
         StaticText { disabled, "" }
+    }
+};
+
+/* Archived Chats browser dialog (500x296, fits cleanly inside 640x360) */
+resource 'DLOG' (131) {
+    { 42, 70, 338, 570 },
+    dBoxProc, visible, noGoAway, 0, 131, "Archived Chats",
+    noAutoCenter
+};
+
+/* Empty dialog color table (ctSeed=0, ctFlags=0, ctSize=-1) -> full Color QuickDraw CGrafPort */
+data 'dctb' (131) {
+    $"0000 0000 0000 FFFF"
+};
+
+resource 'DITL' (131) {
+    {
+        /* 1: Unarchive (default) */
+        { 264, 404, 284, 488 },
+        Button { enabled, "Unarchive" };
+
+        /* 2: Close */
+        { 264, 12, 284, 88 },
+        Button { enabled, "Close" };
+
+        /* 3: Export... */
+        { 264, 294, 284, 392 },
+        Button { enabled, "Export..." };
+
+        /* 4: Delete */
+        { 264, 100, 284, 184 },
+        Button { enabled, "Delete" };
+
+        /* 5: Header / status text */
+        { 10, 12, 26, 488 },
+        StaticText { disabled, "Archived Chats:" };
+
+        /* 6: Custom listbox UserItem (460x166, 7 rows x 23px + scrollbar at 472..488) */
+        { 30, 12, 196, 472 },
+        UserItem { enabled };
+
+        /* 7: Selected chat preview box */
+        { 204, 12, 254, 488 },
+        UserItem { disabled }
     }
 };
 

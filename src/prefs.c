@@ -55,6 +55,66 @@ void Prefs_ShortModelName(const char *fullModel, char *out, short outSize)
     }
 }
 
+const char *Prefs_ModeWireName(uint8_t mode)
+{
+    switch (mode) {
+    case SCIM_MODE_SOCRATIC:  return "socratic";
+    case SCIM_MODE_SPARRING:  return "sparring";
+    case SCIM_MODE_REFERENCE: return "reference";
+    default:                  return "coach";
+    }
+}
+
+const char *Prefs_ModeDisplayName(uint8_t mode)
+{
+    switch (mode) {
+    case SCIM_MODE_SOCRATIC:  return "Socratic";
+    case SCIM_MODE_SPARRING:  return "Sparring";
+    case SCIM_MODE_REFERENCE: return "Reference";
+    default:                  return "Coach";
+    }
+}
+
+const char *Prefs_ModeShortName(uint8_t mode)
+{
+    switch (mode) {
+    case SCIM_MODE_SOCRATIC:  return "Socratic";
+    case SCIM_MODE_SPARRING:  return "Sparring";
+    case SCIM_MODE_REFERENCE: return "Ref";
+    default:                  return "Coach";
+    }
+}
+
+static int ModeCaseEq(const char *a, size_t alen, const char *b)
+{
+    size_t i;
+    if (strlen(b) != alen) return 0;
+    for (i = 0; i < alen; i++) {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
+Boolean Prefs_ParseMode(const char *str, uint8_t *outMode)
+{
+    size_t len;
+    if (!str) return false;
+    while (*str == ' ' || *str == '\t' || *str == '\r' || *str == '\n') str++;
+    len = strlen(str);
+    while (len > 0 && (str[len - 1] == ' ' || str[len - 1] == '\t' ||
+                       str[len - 1] == '\r' || str[len - 1] == '\n')) len--;
+    if (len == 0) return false;
+    if (ModeCaseEq(str, len, "coach"))          { if (outMode) *outMode = SCIM_MODE_COACH;     return true; }
+    if (ModeCaseEq(str, len, "socratic"))       { if (outMode) *outMode = SCIM_MODE_SOCRATIC;  return true; }
+    if (ModeCaseEq(str, len, "sparring"))       { if (outMode) *outMode = SCIM_MODE_SPARRING;  return true; }
+    if (ModeCaseEq(str, len, "reference") ||
+        ModeCaseEq(str, len, "ref"))            { if (outMode) *outMode = SCIM_MODE_REFERENCE; return true; }
+    return false;
+}
+
 void Prefs_SetDefaults(ScimitarPrefs *p)
 {
     memset(p, 0, sizeof(*p));
@@ -71,6 +131,7 @@ void Prefs_SetDefaults(ScimitarPrefs *p)
     p->autoApproveWrites = false;
     p->memoryEnabled = true;
     p->maxAgentTurns = 6;
+    p->defaultMode = SCIM_MODE_COACH;
     strncpy(p->systemPrompt,
             "You are a helpful assistant running inside a classic Macintosh app. "
             "Reply in concise plain text without markdown formatting.",
@@ -166,6 +227,9 @@ static void ApplyKeyValue(ScimitarPrefs *p, const char *key, const char *val)
     } else if (strcmp(key, "max_turns") == 0) {
         long v = strtol(val, NULL, 10);
         if (v >= 1 && v <= 20) p->maxAgentTurns = (uint8_t)v;
+    } else if (strcmp(key, "default_mode") == 0) {
+        uint8_t m;
+        if (Prefs_ParseMode(val, &m)) p->defaultMode = m;
     } else if (strcmp(key, "system_prompt") == 0) {
         DecodeEscapedValue(val, p->systemPrompt, sizeof(p->systemPrompt));
     } else if (strcmp(key, "harness_prompt") == 0) {
@@ -255,6 +319,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         "auto_approve_writes=%u\r"
         "memory=%u\r"
         "max_turns=%u\r"
+        "default_mode=%s\r"
         "system_prompt=%s\r"
         "harness_prompt=%s\r",
         p->host,
@@ -270,6 +335,7 @@ Boolean Prefs_Save(const ScimitarPrefs *p)
         (unsigned)(p->autoApproveWrites ? 1 : 0),
         (unsigned)(p->memoryEnabled ? 1 : 0),
         (unsigned)p->maxAgentTurns,
+        Prefs_ModeWireName(p->defaultMode),
         sysEsc,
         harnEsc);
 

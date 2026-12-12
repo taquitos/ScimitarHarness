@@ -22,6 +22,14 @@ typedef enum {
 #define CHAT_SIDEBAR_MAX     8
 #define CHAT_TITLE_MAX       72
 
+typedef enum {
+    CHAT_SIDEBAR_HIT_NONE = 0,
+    CHAT_SIDEBAR_HIT_CHAT,
+    CHAT_SIDEBAR_HIT_NEW,
+    CHAT_SIDEBAR_HIT_ARCHIVE,
+    CHAT_SIDEBAR_HIT_BROWSE_ARCHIVE
+} ChatSidebarHit;
+
 typedef struct {
     char    title[CHAT_TITLE_MAX];
     Boolean isNaming;
@@ -76,6 +84,7 @@ typedef struct {
     ChatSidebarItem sidebarItems[CHAT_SIDEBAR_MAX];
     short           sidebarCount;
     short           sidebarActive;
+    short           sidebarArchiveCount;
 
     ChatBubble      bubbles[CHAT_MAX_BUBBLES];
 } ChatView;
@@ -96,13 +105,14 @@ void    ChatView_EndAssistant(ChatView *cv, Boolean ok, const char *errMsg);
 
 void    ChatView_SetState(ChatView *cv, ScimitarUIState st, uint32_t metric, const char *statusMsg);
 void    ChatView_SetContext(ChatView *cv, uint32_t used, uint32_t total, uint8_t compactPct);
-void    ChatView_SetSidebar(ChatView *cv, const ChatSidebarItem *items, short count, short activeIdx);
-void    ChatView_TickAnim(ChatView *cv);
+void           ChatView_SetSidebar(ChatView *cv, const ChatSidebarItem *items, short count,
+                                   short activeIdx, short archiveCount);
+void           ChatView_TickAnim(ChatView *cv);
 
-void    ChatView_Draw(ChatView *cv);
-void    ChatView_DrawSidebar(ChatView *cv);
-void    ChatView_DrawStatus(ChatView *cv);
-short   ChatView_SidebarHitTest(const ChatView *cv, Point localPt, Boolean *hitNewOut);
+void           ChatView_Draw(ChatView *cv);
+void           ChatView_DrawSidebar(ChatView *cv);
+void           ChatView_DrawStatus(ChatView *cv);
+ChatSidebarHit ChatView_SidebarHitTest(const ChatView *cv, Point localPt, short *chatIdxOut);
 
 void    ChatView_ScrollTo(ChatView *cv, int32_t newY);
 void    ChatView_ScrollBy(ChatView *cv, int32_t deltaY);

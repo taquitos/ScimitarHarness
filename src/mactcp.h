@@ -92,6 +92,7 @@ typedef struct {
 
     ScimitarState state;
     ScimitarOp    activeOp;
+    uint8_t       activeMode;   /* ScimitarCoachMode for current chat */
     StreamPtr     stream;
     Ptr           streamBuf;
     TCPiopb       pb;

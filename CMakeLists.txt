@@ -4,6 +4,8 @@ project(ScimitarHarness C)
 include(add_application)
 
 add_application(ScimitarHarness
+    TYPE APPL
+    CREATOR SCIM
     src/main.c
     src/mactcp.c
     src/prefs.c
@@ -13,4 +15,5 @@ add_application(ScimitarHarness
     src/skills.c
     src/tools.c
     src/scimitar.r
+    src/icon.r
 )

@@ -22,9 +22,11 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
 - **Skills with Progressive Disclosure & `/slash` Commands (`src/skills.c`, `src/main.c`)**:
   - Auto-creates `System Folder:Preferences:ScimitarHarness Skills` and seeds 3 SimpleText starter skills (`mac-organizer`, `retro-coder`, `note-taker`). Drop any `.txt`/`.md` skill file (with optional `---` `name:`/`description:` frontmatter) into that folder and run `/skills` to reload.
   - Only the compact name + 1-line description catalog is advertised in the system prompt; full skill instructions are loaded on demand via `load_skill(name)` or `/skill <name> [prompt]` (or `/<skill-name> [prompt]`).
-  - Built-in slash commands: `/help`, `/skills`, `/skill <name> [prompt]`, `/memory`, `/remember <fact>`, `/forget`, `/new`, `/clear`, `/compact`, `/export`, `/reasoning <effort>`.
-- **Persistent Chat Sessions, Export & Long-Term Memory (`src/chatstore.c`, `src/memory.c`)**:
-  - Automatically saves all chats (titles, conversation history, bubbles, and context stats) to `System Folder:Preferences:ScimitarHarness Chats` and restores them across quits and reboots.
+  - Built-in slash commands: `/help`, `/skills`, `/skill <name> [prompt]`, `/memory`, `/remember <fact>`, `/forget`, `/new`, `/archive`, `/archived`, `/unarchive <n>`, `/clear`, `/compact`, `/export`, `/reasoning <effort>`, `/mode [coach|socratic|sparring|reference]`.
+- **Persistent Chat Sessions, Archiving, Export & Long-Term Memory (`src/chatstore.c`, `src/memory.c`)**:
+  - Automatically saves active chats (titles, conversation history, bubbles, and context stats) to `System Folder:Preferences:ScimitarHarness Chats` and restores them across quits and reboots.
+  - **Chat Archiving**: move completed chats out of the active sidebar into `System Folder:Preferences:ScimitarHarness Archive` (up to 32 disk-backed sessions with zero RAM overhead) via the sidebar **Archive** button, **File → Archive Chat** (`⌘R`), or `/archive`. Creating a 9th active chat also auto-archives the oldest active chat instead of discarding it.
+  - **Archived Chats Browser (`DLOG 131`)**: click **Archived (N)** in the sidebar footer, choose **File → Archived Chats...** (`⌘L`), or run `/archived` to browse archived chats with timestamps, message counts, and prompt previews, then **Unarchive** (or double-click) to restore, **Export...** to SimpleText on the Desktop, or **Delete** permanently.
   - **Long-term memory** (`System Folder:Preferences:ScimitarHarness Memory`, editable in SimpleText) is automatically injected into new chats when **Long-term memory** is enabled in **Settings...**.
   - **File → Export Chat...** (`⌘E` or `/export`) saves the active conversation as a SimpleText `.txt` file on the Desktop.
 - **Multiple independent chats with LLM auto-naming (`src/chatstore.c`, `src/chatview.c`)**:
@@ -57,7 +59,9 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
   - `max_tokens` limit (`0` = omit / server default, or `16–1,000,000`)
   - `context_window` size & `compact_pct` auto-compaction threshold (`0` = off, `10–95%`)
   - `tools` enable toggle, `max_turns` agent loop cap (`1–20`), `auto_approve_writes` toggle, and `memory` (long-term memory) toggle
+  - Default coaching **Mode** (click-to-cycle: Coach / Socratic / Sparring / Reference; saved as `default_mode=`)
   - Custom system prompt & harness prompt
+- **Coaching modes (`/mode`)**: each chat has its own mode, shown as a tag in the status bar and sent on every request as `X-Scimitar-Mode: <coach|socratic|sparring|reference>` plus `X-Scimitar-Op: <chat|title|compact>`. Use `/mode` to show the current mode or `/mode <coach|socratic|sparring|reference>` (`ref` is accepted as an alias) to change it for the active chat; new chats start from the **Settings...** default. The mode is stored with the chat, and existing chat/archive files from older builds load unchanged using the default mode. The relay turns the mode into a coaching system prompt (see below).
 - **Optional LAN HTTP/HTTPS relay (`relay/scimitar_relay.py`)**: zero-dependency Python 3 bridge so classic 68k Macs without modern TLS (or without storing API keys on the Mac) can talk to HTTPS APIs, authenticated backends, or loopback SSH tunnels.
 
 ## Quick Start
@@ -98,6 +102,12 @@ SCIMITAR_API_KEY="sk-..." python3 relay/scimitar_relay.py \
 
 All relay options can also be passed via environment variables:
 `SCIMITAR_BIND`, `SCIMITAR_PORT`, `SCIMITAR_UPSTREAM_URL`, `SCIMITAR_API_KEY`, `SCIMITAR_API_KEY_FILE`, `SCIMITAR_DEFAULT_MODEL`, `SCIMITAR_REASONING_EFFORT`, `SCIMITAR_PACE_MS`, `SCIMITAR_SERVE_BIN`.
+
+Coaching policy options (applied by the relay using the client's `X-Scimitar-Mode` header):
+
+- `--coach-policy <off|coach|socratic|sparring|reference>` (`SCIMITAR_COACH_POLICY`): base policy preset injected as a system message (`off` disables injection unless the client selects a mode).
+- `--coach-policy-file <path>` (`SCIMITAR_COACH_POLICY_FILE`): load a custom policy text from a file instead of a preset.
+- `--coach-policy-lock` (`SCIMITAR_COACH_POLICY_LOCK`): prevent clients from weakening the relay's base policy via `X-Scimitar-Mode`.
 
 ### 3. Deploy to Your Classic Mac
 
@@ -141,6 +151,7 @@ reasoning_effort=
 max_tokens=512
 context_window=32768
 compact_pct=75
+default_mode=coach
 system_prompt=You are a helpful assistant running inside a classic Macintosh app. Reply in concise plain text without markdown formatting.
 harness_prompt=Session context: You are assisting a user through ScimitarHarness on a classic 68k Macintosh. Keep answers clear, direct, and plain text (no markdown tables or code fences). Track key facts across turns.
 ```

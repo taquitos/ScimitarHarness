@@ -12,4 +12,6 @@ docker run --platform linux/amd64 --rm \
     cmake --build build
   '
 
+python3 "$ROOT_DIR/scripts/set_bundle_bit.py" "$ROOT_DIR/build"
+
 ls -lh "$ROOT_DIR/build/ScimitarHarness.bin" "$ROOT_DIR/build/ScimitarHarness.dsk"

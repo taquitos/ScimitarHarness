@@ -21,7 +21,8 @@
 #define kPendingHeight  34
 #define kScrollUnit     4
 #define kSideHeaderH    24
-#define kSideRowH       31
+#define kSideFooterH    24
+#define kSideRowH       29
 
 /* Classic Mac Color QuickDraw palette (16-bit RGB components) */
 static RGBColor MakeRGB(uint8_t r, uint8_t g, uint8_t b)
@@ -964,10 +965,10 @@ static void DrawSidebarTitle(const char *title, short x, short yTop, short maxW)
             memcpy(tmp, title + lineStart, (size_t)n);
             tmp[n] = '.';
             tmp[n + 1] = '.';
-            MoveTo(x, (short)(yTop + 10 + line * 12));
+            MoveTo(x, (short)(yTop + 9 + line * 11));
             DrawText((Ptr)tmp, 0, (short)(n + 2));
         } else {
-            MoveTo(x, (short)(yTop + 10 + line * 12));
+            MoveTo(x, (short)(yTop + 9 + line * 11));
             DrawText((Ptr)title, lineStart, curLen);
         }
         while (pos < len && title[pos] == ' ') pos++;
@@ -1014,48 +1015,112 @@ static void RenderSidebarContents(const ChatView *cv, short w, short h)
     TextFace(0);
 
     /* Chat rows */
-    for (i = 0; i < cv->sidebarCount; i++) {
-        short ry = (short)(kSideHeaderH + 2 + i * kSideRowH);
-        Rect rowR;
-        Boolean sel = (i == cv->sidebarActive);
-        short textX = 8;
-        short textMaxW = (short)(w - 14);
+    {
+        short listBottom = (short)(h - kSideFooterH);
+        for (i = 0; i < cv->sidebarCount; i++) {
+            short ry = (short)(kSideHeaderH + 1 + i * kSideRowH);
+            Rect rowR;
+            Boolean sel = (i == cv->sidebarActive);
+            short textX = 8;
+            short textMaxW = (short)(w - 14);
 
-        if (ry >= h) break;
-        SetRect(&rowR, 3, ry, (short)(w - 3), (short)(ry + kSideRowH - 2));
+            if (ry + kSideRowH - 2 > listBottom) break;
+            SetRect(&rowR, 3, ry, (short)(w - 3), (short)(ry + kSideRowH - 2));
 
-        if (sel) {
-            SetForeRGB(44, 112, 206);
-            PaintRoundRect(&rowR, 7, 7);
-            SetForeRGB(28, 82, 162);
-            FrameRoundRect(&rowR, 7, 7);
-        } else {
-            /* Subtle row divider */
-            SetForeRGB(224, 228, 236);
-            MoveTo(6, (short)(ry + kSideRowH - 2));
-            LineTo((short)(w - 6), (short)(ry + kSideRowH - 2));
-        }
-
-        if (cv->sidebarItems[i].isNaming) {
-            Rect dot;
-            Boolean pulse = ((cv->animFrame / 2) & 1) != 0;
-            SetRect(&dot, 7, (short)(ry + 8), 12, (short)(ry + 13));
             if (sel) {
-                SetForeRGB(255, pulse ? 234 : 204, pulse ? 120 : 80);
+                SetForeRGB(44, 112, 206);
+                PaintRoundRect(&rowR, 7, 7);
+                SetForeRGB(28, 82, 162);
+                FrameRoundRect(&rowR, 7, 7);
             } else {
-                SetForeRGB(218, pulse ? 148 : 112, 16);
+                /* Subtle row divider */
+                SetForeRGB(224, 228, 236);
+                MoveTo(6, (short)(ry + kSideRowH - 2));
+                LineTo((short)(w - 6), (short)(ry + kSideRowH - 2));
             }
-            PaintOval(&dot);
-            textX = 16;
-            textMaxW = (short)(w - 22);
-        }
 
-        if (sel) {
-            SetForeRGB(255, 255, 255);
-        } else {
-            SetForeRGB(38, 44, 58);
+            if (cv->sidebarItems[i].isNaming) {
+                Rect dot;
+                Boolean pulse = ((cv->animFrame / 2) & 1) != 0;
+                SetRect(&dot, 7, (short)(ry + 7), 12, (short)(ry + 12));
+                if (sel) {
+                    SetForeRGB(255, pulse ? 234 : 204, pulse ? 120 : 80);
+                } else {
+                    SetForeRGB(218, pulse ? 148 : 112, 16);
+                }
+                PaintOval(&dot);
+                textX = 16;
+                textMaxW = (short)(w - 22);
+            }
+
+            if (sel) {
+                SetForeRGB(255, 255, 255);
+            } else {
+                SetForeRGB(38, 44, 58);
+            }
+            DrawSidebarTitle(cv->sidebarItems[i].title, textX, (short)(ry + 3), textMaxW);
         }
-        DrawSidebarTitle(cv->sidebarItems[i].title, textX, (short)(ry + 4), textMaxW);
+    }
+
+    /* Footer strip: [Archive] [Archived (N)] */
+    {
+        Rect ftr, archBtn, browseBtn;
+        char labelBuf[28];
+        unsigned char pstr[32];
+        size_t ln;
+        short tw, tx;
+        short fTop = (short)(h - kSideFooterH);
+
+        SetRect(&ftr, 0, fTop, w, h);
+        SetForeRGB(232, 236, 244);
+        PaintRect(&ftr);
+        SetForeRGB(182, 188, 200);
+        MoveTo(0, fTop);
+        LineTo(w, fTop);
+
+        TextFont(kFontGeneva);
+        TextSize(kLabelFontSize);
+
+        /* Left pill: "Archive" */
+        SetRect(&archBtn, 4, (short)(fTop + 4), 54, (short)(h - 4));
+        SetForeRGB(248, 249, 252);
+        PaintRoundRect(&archBtn, 6, 6);
+        SetForeRGB(136, 144, 160);
+        FrameRoundRect(&archBtn, 6, 6);
+        TextFace(0);
+        SetForeRGB(44, 52, 68);
+        tw = StringWidth("\pArchive");
+        tx = (short)(archBtn.left + ((archBtn.right - archBtn.left) - tw) / 2);
+        MoveTo(tx, (short)(archBtn.top + 11));
+        DrawString("\pArchive");
+
+        /* Right pill: "Archived (N)" */
+        SetRect(&browseBtn, 58, (short)(fTop + 4), (short)(w - 4), (short)(h - 4));
+        if (cv->sidebarArchiveCount > 0) {
+            SetForeRGB(224, 235, 250);
+            PaintRoundRect(&browseBtn, 6, 6);
+            SetForeRGB(96, 126, 174);
+            FrameRoundRect(&browseBtn, 6, 6);
+            TextFace(bold);
+            SetForeRGB(28, 62, 118);
+        } else {
+            SetForeRGB(240, 242, 247);
+            PaintRoundRect(&browseBtn, 6, 6);
+            SetForeRGB(174, 180, 192);
+            FrameRoundRect(&browseBtn, 6, 6);
+            TextFace(0);
+            SetForeRGB(116, 122, 136);
+        }
+        snprintf(labelBuf, sizeof(labelBuf), "Archived (%d)", (int)cv->sidebarArchiveCount);
+        ln = strlen(labelBuf);
+        if (ln > 30) ln = 30;
+        pstr[0] = (unsigned char)ln;
+        memcpy(pstr + 1, labelBuf, ln);
+        tw = StringWidth(pstr);
+        tx = (short)(browseBtn.left + ((browseBtn.right - browseBtn.left) - tw) / 2);
+        MoveTo(tx, (short)(browseBtn.top + 11));
+        DrawString(pstr);
+        TextFace(0);
     }
 
     ResetColors();
@@ -1268,13 +1333,15 @@ void ChatView_SetContext(ChatView *cv, uint32_t used, uint32_t total, uint8_t co
     ChatView_DrawStatus(cv);
 }
 
-void ChatView_SetSidebar(ChatView *cv, const ChatSidebarItem *items, short count, short activeIdx)
+void ChatView_SetSidebar(ChatView *cv, const ChatSidebarItem *items, short count,
+                         short activeIdx, short archiveCount)
 {
     short i;
     if (count < 0) count = 0;
     if (count > CHAT_SIDEBAR_MAX) count = CHAT_SIDEBAR_MAX;
     cv->sidebarCount = count;
     cv->sidebarActive = activeIdx;
+    cv->sidebarArchiveCount = (archiveCount > 0) ? archiveCount : 0;
     for (i = 0; i < count; i++) {
         cv->sidebarItems[i] = items[i];
     }
@@ -1339,28 +1406,41 @@ void ChatView_DrawSidebar(ChatView *cv)
     SetGWorld(savePort, saveDev);
 }
 
-short ChatView_SidebarHitTest(const ChatView *cv, Point localPt, Boolean *hitNewOut)
+ChatSidebarHit ChatView_SidebarHitTest(const ChatView *cv, Point localPt, short *chatIdxOut)
 {
-    short relX, relY, w, idx;
-    if (hitNewOut) *hitNewOut = false;
-    if (!PtInRect(localPt, &cv->sidebarViewRect)) return -1;
+    short relX, relY, w, h, fTop, idx;
+    if (chatIdxOut) *chatIdxOut = -1;
+    if (!PtInRect(localPt, &cv->sidebarViewRect)) return CHAT_SIDEBAR_HIT_NONE;
 
     w = (short)(cv->sidebarViewRect.right - cv->sidebarViewRect.left);
+    h = (short)(cv->sidebarViewRect.bottom - cv->sidebarViewRect.top);
     relX = (short)(localPt.h - cv->sidebarViewRect.left);
     relY = (short)(localPt.v - cv->sidebarViewRect.top);
+    fTop = (short)(h - kSideFooterH);
 
     /* "+ New" pill button in header */
     if (relY >= 2 && relY <= 22 && relX >= w - 54 && relX <= w - 2) {
-        if (hitNewOut) *hitNewOut = true;
-        return -1;
+        return CHAT_SIDEBAR_HIT_NEW;
     }
 
-    if (relY < kSideHeaderH + 2) return -1;
-    idx = (short)((relY - (kSideHeaderH + 2)) / kSideRowH);
-    if (idx >= 0 && idx < cv->sidebarCount) {
-        return idx;
+    /* Footer buttons: [Archive] and [Archived (N)] */
+    if (relY >= fTop) {
+        if (relX >= 2 && relX <= 56) {
+            return CHAT_SIDEBAR_HIT_ARCHIVE;
+        }
+        if (relX >= 57 && relX <= w - 2) {
+            return CHAT_SIDEBAR_HIT_BROWSE_ARCHIVE;
+        }
+        return CHAT_SIDEBAR_HIT_NONE;
     }
-    return -1;
+
+    if (relY < kSideHeaderH + 1) return CHAT_SIDEBAR_HIT_NONE;
+    idx = (short)((relY - (kSideHeaderH + 1)) / kSideRowH);
+    if (idx >= 0 && idx < cv->sidebarCount) {
+        if (chatIdxOut) *chatIdxOut = idx;
+        return CHAT_SIDEBAR_HIT_CHAT;
+    }
+    return CHAT_SIDEBAR_HIT_NONE;
 }
 
 void ChatView_Draw(ChatView *cv)

@@ -12,6 +12,13 @@
 #define PREFS_SYSTEM_MAX    384
 #define PREFS_HARNESS_MAX   1024
 
+typedef enum {
+    SCIM_MODE_COACH = 0,
+    SCIM_MODE_SOCRATIC = 1,
+    SCIM_MODE_SPARRING = 2,
+    SCIM_MODE_REFERENCE = 3
+} ScimitarCoachMode;
+
 typedef struct {
     char     host[PREFS_HOST_MAX];
     uint16_t port;
@@ -26,6 +33,7 @@ typedef struct {
     Boolean  autoApproveWrites;
     Boolean  memoryEnabled;
     uint8_t  maxAgentTurns;  /* 1..20 */
+    uint8_t  defaultMode;    /* ScimitarCoachMode */
     char     systemPrompt[PREFS_SYSTEM_MAX];
     char     harnessPrompt[PREFS_HARNESS_MAX];
 } ScimitarPrefs;
@@ -36,5 +44,11 @@ Boolean Prefs_Save(const ScimitarPrefs *p);
 
 /* Extract short display name (first part only) from a full model ID */
 void    Prefs_ShortModelName(const char *fullModel, char *out, short outSize);
+
+/* Coaching mode helpers */
+const char *Prefs_ModeWireName(uint8_t mode);
+const char *Prefs_ModeDisplayName(uint8_t mode);
+const char *Prefs_ModeShortName(uint8_t mode);
+Boolean     Prefs_ParseMode(const char *str, uint8_t *outMode);
 
 #endif /* SCIMITAR_PREFS_H */
