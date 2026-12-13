@@ -1203,5 +1203,532 @@ class E2ETests(unittest.TestCase):
         self.assertEqual(status, 404)
 
 
+class RichMockUpstream(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"
+    responses: list = []
+    requests: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0") or "0")
+        data = self.rfile.read(n)
+        RichMockUpstream.requests.append(
+            {"path": self.path, "headers": dict(self.headers), "body": data}
+        )
+        spec = RichMockUpstream.responses.pop(0) if RichMockUpstream.responses else {}
+        status = spec.get("status", 200)
+        ctype = spec.get("ctype", "text/event-stream")
+        body_bytes = spec.get(
+            "body",
+            b'data: {"model":"m-up","choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
+        )
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.end_headers()
+        self.wfile.write(body_bytes)
+
+
+class ConversationStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp.name) / "conv.db"
+        self.store = relay.ConversationStore(self.db_path)
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_parse_sse_reasoning_tools_and_usage(self):
+        sse = (
+            b'data: {"model":"glm-test","choices":[{"delta":{"reasoning_content":"Think "}}]}\n\n'
+            b'data: {"choices":[{"delta":{"reasoning":"more"}}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"[FACT] Sky is blue."}}]}\n\n'
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"get_mac","arguments":"{\\"a\\":"}}]}}]}\n\n'
+            b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+            b'data: {"usage":{"prompt_tokens":100,"completion_tokens":25,"total_tokens":125},"choices":[]}\n\n'
+            b"data: [DONE]\n\n"
+        )
+        parsed = relay.parse_upstream_response("text/event-stream", sse)
+        self.assertEqual(parsed["model"], "glm-test")
+        self.assertEqual(parsed["reasoning"], "Think more")
+        self.assertEqual(parsed["content"], "[FACT] Sky is blue.")
+        self.assertEqual(
+            parsed["tool_calls"],
+            [{"id": "c1", "name": "get_mac", "arguments": '{"a":1}'}],
+        )
+        self.assertEqual(parsed["finish_reason"], "tool_calls")
+        self.assertEqual(parsed["prompt_tokens"], 100)
+        self.assertEqual(parsed["completion_tokens"], 25)
+        self.assertEqual(parsed["total_tokens"], 125)
+
+    def test_parse_json_response_and_error(self):
+        raw = json.dumps(
+            {
+                "model": "m1",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": "Hello",
+                            "reasoning_content": "Thought",
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            }
+        ).encode()
+        parsed = relay.parse_upstream_response("application/json", raw)
+        self.assertEqual(parsed["content"], "Hello")
+        self.assertEqual(parsed["reasoning"], "Thought")
+        self.assertEqual(parsed["total_tokens"], 15)
+
+        err_parsed = relay.parse_upstream_response(
+            "application/json", b'{"error":{"message":"bad upstream"}}'
+        )
+        self.assertEqual(err_parsed["error"], "bad upstream")
+
+    def test_multiturn_title_check_tools_and_compaction(self):
+        harness = "Session context: ScimitarHarness on a classic 68k Macintosh.\n\nWhy is Mars red?"
+        # Turn 1
+        cid1 = self.store.record_turn(
+            client_ip="192.0.2.50",
+            route=CHAT,
+            op="chat",
+            requested_mode="coach",
+            effective_mode="coach",
+            evidence_tags=True,
+            request_obj={
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "client sys"},
+                    {"role": "user", "content": harness},
+                ],
+            },
+            injected_system=P["coach"],
+            model="m",
+            status_code=200,
+            latency_ms=420,
+            parsed_resp={
+                "content": "[FACT] Iron oxide dust covers Mars.\n\n[CHECK] What rusts on Earth?",
+                "reasoning": "Simple astronomy fact.",
+                "tool_calls": [],
+                "finish_reason": "stop",
+                "model": "m",
+                "prompt_tokens": 50,
+                "completion_tokens": 20,
+                "total_tokens": 70,
+                "error": "",
+            },
+        )
+        self.assertIsNotNone(cid1)
+
+        # Title op
+        cid_t = self.store.record_turn(
+            client_ip="192.0.2.50",
+            route=CHAT,
+            op="title",
+            requested_mode="coach",
+            effective_mode="title",
+            evidence_tags=False,
+            request_obj={
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": TITLE_PROMPT},
+                    {"role": "user", "content": "Why is Mars red?"},
+                ],
+            },
+            injected_system="",
+            model="m",
+            status_code=200,
+            latency_ms=110,
+            parsed_resp={"content": '"Why Mars Appears Red."'},
+        )
+        self.assertEqual(cid_t, cid1)
+
+        # /check verification
+        cid_chk = self.store.record_turn(
+            client_ip="192.0.2.50",
+            route=CHAT,
+            op="check",
+            requested_mode="coach",
+            effective_mode="check",
+            evidence_tags=False,
+            request_obj={
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "fallback"},
+                    {
+                        "role": "user",
+                        "content": (
+                            "Original question:\nWhy is Mars red?\n\n"
+                            "AI reply to verify:\n[FACT] Iron oxide dust covers Mars.\n\n[CHECK] What rusts on Earth?\n\n"
+                            "Specific claim to check:\nIron oxide dust"
+                        ),
+                    },
+                ],
+            },
+            injected_system=CRIT,
+            model="m",
+            status_code=200,
+            latency_ms=300,
+            parsed_resp={"content": "[FACT] Confirmed iron oxide gives Mars its color."},
+        )
+        self.assertEqual(cid_chk, cid1)
+
+        # Turn 2 with tool call, then Turn 2b with tool result
+        asst1 = "[FACT] Iron oxide dust covers Mars.\n\n[CHECK] What rusts on Earth?"
+        cid2a = self.store.record_turn(
+            client_ip="192.0.2.50",
+            route=CHAT,
+            op="chat",
+            requested_mode="coach",
+            effective_mode="coach",
+            evidence_tags=True,
+            request_obj={
+                "model": "m",
+                "messages": [
+                    {"role": "user", "content": harness},
+                    {"role": "assistant", "content": asst1},
+                    {"role": "user", "content": "Iron nails rust! Check my notes."},
+                ],
+            },
+            injected_system=P["coach"],
+            model="m",
+            status_code=200,
+            latency_ms=250,
+            parsed_resp={
+                "content": "",
+                "tool_calls": [{"id": "call_1", "name": "list_files", "arguments": "{}"}],
+            },
+        )
+        self.assertEqual(cid2a, cid1)
+
+        cid2b = self.store.record_turn(
+            client_ip="192.0.2.50",
+            route=CHAT,
+            op="chat",
+            requested_mode="coach",
+            effective_mode="coach",
+            evidence_tags=True,
+            request_obj={
+                "model": "m",
+                "messages": [
+                    {"role": "user", "content": harness},
+                    {"role": "assistant", "content": asst1},
+                    {"role": "user", "content": "Iron nails rust! Check my notes."},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "list_files", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {"role": "tool", "tool_call_id": "call_1", "content": "Mars.txt"},
+                ],
+            },
+            injected_system=P["coach"],
+            model="m",
+            status_code=200,
+            latency_ms=210,
+            parsed_resp={"content": "Spot on! I see Mars.txt in your folder."},
+        )
+        self.assertEqual(cid2b, cid1)
+
+        # Compact op + post-compaction continuation
+        cid_cmp = self.store.record_turn(
+            client_ip="192.0.2.50",
+            route=CHAT,
+            op="compact",
+            requested_mode="coach",
+            effective_mode="compact",
+            evidence_tags=False,
+            request_obj={
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": COMPACT_PROMPT},
+                    {
+                        "role": "user",
+                        "content": (
+                            "Conversation to compact:\n\n"
+                            "User: Why is Mars red?\n\n"
+                            "Assistant: [FACT] Iron oxide dust covers Mars.\n\n"
+                            "User: Iron nails rust! Check my notes.\n\n"
+                            "Assistant: Spot on! I see Mars.txt in your folder."
+                        ),
+                    },
+                ],
+            },
+            injected_system="",
+            model="m",
+            status_code=200,
+            latency_ms=190,
+            parsed_resp={"content": "Discussed why Mars is red (iron oxide) and found Mars.txt."},
+        )
+        self.assertEqual(cid_cmp, cid1)
+
+        cid3 = self.store.record_turn(
+            client_ip="192.0.2.50",
+            route=CHAT,
+            op="chat",
+            requested_mode="coach",
+            effective_mode="coach",
+            evidence_tags=True,
+            request_obj={
+                "model": "m",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "[Compacted conversation summary]\nDiscussed why Mars is red (iron oxide) and found Mars.txt.",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "Understood. I have the compacted conversation summary.",
+                    },
+                    {"role": "user", "content": "What about Venus?"},
+                ],
+            },
+            injected_system=P["coach"],
+            model="m",
+            status_code=200,
+            latency_ms=220,
+            parsed_resp={"content": "Venus has thick sulfuric acid clouds."},
+        )
+        self.assertEqual(cid3, cid1)
+
+        conv = self.store.get_conversation(cid1)
+        self.assertEqual(conv["title"], "Why Mars Appears Red")
+        self.assertEqual(conv["title_source"], "llm")
+        self.assertEqual(conv["turn_count"], 4)
+        self.assertEqual(conv["check_count"], 1)
+        self.assertEqual(conv["compact_count"], 1)
+        roles = [m["role"] for m in conv["messages"]]
+        self.assertEqual(
+            roles,
+            [
+                "user",
+                "assistant",
+                "verification",
+                "user",
+                "assistant",
+                "tool",
+                "assistant",
+                "compaction",
+                "user",
+                "assistant",
+            ],
+        )
+        self.assertEqual(conv["messages"][0]["content"], "Why is Mars red?")
+        self.assertIn("Session context:", conv["messages"][0]["harness_prompt"])
+        self.assertEqual(conv["messages"][2]["claim"], "Iron oxide dust")
+
+        # Search, filter & markdown export
+        listed = self.store.list_conversations(q="Venus", has_checks=True)
+        self.assertEqual(listed["total"], 1)
+        self.assertEqual(listed["conversations"][0]["id"], cid1)
+        self.assertEqual(self.store.list_conversations(mode="socratic")["total"], 0)
+        fname, md = self.store.export_markdown(cid1)
+        self.assertTrue(fname.endswith(".md"))
+        self.assertIn("# Why Mars Appears Red", md)
+        self.assertIn("Verification (`/check`)", md)
+        self.assertIn("Context Compacted", md)
+
+
+class ReviewUIE2ETests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.up = http.server.HTTPServer(("127.0.0.1", 0), RichMockUpstream)
+        threading.Thread(target=cls.up.serve_forever, daemon=True).start()
+        cls.up_port = cls.up.server_address[1]
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.bin_path = Path(cls.tmp.name) / "ScimitarHarness.bin"
+        cls.bin_data = b"MBIN" * 64
+        cls.bin_path.write_bytes(cls.bin_data)
+        cls.db_path = Path(cls.tmp.name) / "relay.db"
+        cls.store = relay.ConversationStore(cls.db_path)
+        cls.srv = relay.ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            relay.make_handler(
+                upstream_scheme="http",
+                upstream_host="127.0.0.1",
+                upstream_port=cls.up_port,
+                upstream_prefix="",
+                api_key="sk-SUPER-SECRET-KEY",
+                default_model="default-m",
+                reasoning_effort="",
+                sse_pace_s=0,
+                serve_bin_path=cls.bin_path,
+                insecure_tls=False,
+                coach_policy="coach",
+                policy_locked=True,
+                evidence_tags="auto",
+                store=cls.store,
+            ),
+        )
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.port = cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+        cls.store.close()
+        cls.up.shutdown()
+        cls.up.server_close()
+        cls.tmp.cleanup()
+
+    def req(self, method, path, payload=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = dict(headers or {})
+        data = None
+        if payload is not None:
+            data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+            h.setdefault("Content-Type", "application/json")
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        out = (r.status, dict(r.getheaders()), r.read())
+        c.close()
+        return out
+
+    def test_review_ui_classic_fallback_and_conversation_flow(self):
+        # Modern browser gets full Review UI with download link and CSP
+        st, hdrs, page = self.req("GET", "/", headers={"User-Agent": "Mozilla/5.0 Safari/605.1"})
+        self.assertEqual(st, 200)
+        self.assertIn(b"Conversation Review", page)
+        self.assertIn(b"ScimitarHarness.bin", page)
+        self.assertIn("Content-Security-Policy", hdrs)
+
+        # Classic Mac IE 3.01 gets compact classic HTML download page
+        st, _, classic = self.req(
+            "GET", "/", headers={"User-Agent": "Mozilla/2.0 (compatible; MSIE 3.01; Mac_68K)"}
+        )
+        self.assertEqual(st, 200)
+        self.assertLess(len(classic), 512)
+        self.assertIn(b"ScimitarHarness.bin", classic)
+        self.assertNotIn(b"Conversation Review", classic)
+
+        # /download and binary download still work
+        st, _, dl_page = self.req("GET", "/download")
+        self.assertEqual(st, 200)
+        self.assertIn(b"ScimitarHarness.bin", dl_page)
+        with mock.patch.object(relay.time, "sleep", lambda s: None):
+            st, _, bin_bytes = self.req("GET", "/ScimitarHarness.bin")
+        self.assertEqual(st, 200)
+        self.assertEqual(bin_bytes, self.bin_data)
+
+        # Relay a chat turn + title + check and inspect via API
+        RichMockUpstream.responses[:] = [
+            {
+                "body": (
+                    b'data: {"model":"default-m","choices":[{"delta":{"reasoning_content":"Step 1"}}]}\n\n'
+                    b'data: {"choices":[{"delta":{"content":"[FACT] 2+2=4."}}]}\n\n'
+                    b'data: {"usage":{"prompt_tokens":30,"completion_tokens":10,"total_tokens":40},"choices":[]}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+            },
+            {
+                "body": (
+                    b'data: {"choices":[{"delta":{"content":"Simple Addition Question"}}]}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+            },
+        ]
+        st, _, _ = self.req(
+            "POST",
+            CHAT,
+            {"model": "local-model", "stream": True, "messages": [{"role": "user", "content": "What is 2+2?"}]},
+            {"X-Scimitar-Mode": "coach", "X-Scimitar-Evidence": "1", "Authorization": "Bearer client-secret"},
+        )
+        self.assertEqual(st, 200)
+        st, _, _ = self.req(
+            "POST",
+            CHAT,
+            {
+                "model": "local-model",
+                "max_tokens": 128,
+                "messages": [
+                    {"role": "system", "content": TITLE_PROMPT},
+                    {"role": "user", "content": "What is 2+2?"},
+                ],
+            },
+            {"X-Scimitar-Op": "title"},
+        )
+        self.assertEqual(st, 200)
+
+        st, _, list_raw = self.req("GET", "/api/conversations")
+        self.assertEqual(st, 200)
+        listed = json.loads(list_raw)
+        self.assertEqual(listed["total"], 1)
+        conv_id = listed["conversations"][0]["id"]
+        self.assertEqual(listed["conversations"][0]["title"], "Simple Addition Question")
+        self.assertEqual(listed["stats"]["total_tokens"], 40)
+
+        st, _, detail_raw = self.req("GET", f"/api/conversations/{conv_id}")
+        self.assertEqual(st, 200)
+        self.assertNotIn(b"sk-SUPER-SECRET-KEY", detail_raw)
+        self.assertNotIn(b"client-secret", detail_raw)
+        detail = json.loads(detail_raw)
+        self.assertEqual(detail["messages"][1]["reasoning"], "Step 1")
+        self.assertEqual(detail["messages"][1]["content"], "[FACT] 2+2=4.")
+
+        st, hdrs, exp_raw = self.req("GET", f"/api/conversations/{conv_id}/export")
+        self.assertEqual(st, 200)
+        self.assertIn("attachment;", hdrs.get("Content-Disposition", ""))
+        self.assertIn(b"# Simple Addition Question", exp_raw)
+
+        st, _, turns_raw = self.req("GET", "/api/turns")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(turns_raw)["total"], 2)
+
+        st, _, status_raw = self.req("GET", "/api/status")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(status_raw)["policy"], "coach+locked")
+
+        # Read-only API and missing ID
+        st, _, _ = self.req("POST", "/api/conversations", {"a": 1})
+        self.assertEqual(st, 404)
+        st, _, _ = self.req("GET", "/api/conversations/99999")
+        self.assertEqual(st, 404)
+
+    def test_log_db_cli_and_env(self):
+        with tempfile.TemporaryDirectory() as d:
+            db1 = str(Path(d) / "a.db")
+            seen = {}
+            real = relay.make_handler
+
+            def spy(**kw):
+                seen.update(kw)
+                return real(**kw)
+
+            class FakeServer:
+                def __init__(self, addr, handler):
+                    pass
+
+                def serve_forever(self):
+                    raise KeyboardInterrupt
+
+                def server_close(self):
+                    pass
+
+            with mock.patch.object(relay, "make_handler", spy), mock.patch.object(
+                relay, "ThreadingHTTPServer", FakeServer
+            ), mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(
+                sys, "argv", ["scimitar_relay.py", "--log-db", db1]
+            ):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = relay.main()
+            self.assertEqual(rc, 0)
+            self.assertIsNotNone(seen.get("store"))
+            self.assertIn("review-ui=a.db", buf.getvalue())
+            self.assertTrue(Path(db1).is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

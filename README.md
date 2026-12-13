@@ -104,7 +104,12 @@ SCIMITAR_API_KEY="sk-..." python3 relay/scimitar_relay.py \
 ```
 
 All relay options can also be passed via environment variables:
-`SCIMITAR_BIND`, `SCIMITAR_PORT`, `SCIMITAR_UPSTREAM_URL`, `SCIMITAR_API_KEY`, `SCIMITAR_API_KEY_FILE`, `SCIMITAR_DEFAULT_MODEL`, `SCIMITAR_REASONING_EFFORT`, `SCIMITAR_PACE_MS`, `SCIMITAR_SERVE_BIN`.
+`SCIMITAR_BIND`, `SCIMITAR_PORT`, `SCIMITAR_UPSTREAM_URL`, `SCIMITAR_API_KEY`, `SCIMITAR_API_KEY_FILE`, `SCIMITAR_DEFAULT_MODEL`, `SCIMITAR_REASONING_EFFORT`, `SCIMITAR_PACE_MS`, `SCIMITAR_SERVE_BIN`, `SCIMITAR_LOG_DB`.
+
+Conversation logging & review webpage:
+
+- `--log-db <path>` (`SCIMITAR_LOG_DB`): persist relayed conversations, turns, thinking traces, tool calls, `/check` verifications, and compactions to a local SQLite database and serve a read-only conversation review webpage at `http://<host-lan-ip>:<port>/` (also available at `/conversations`, with Markdown export at `/api/conversations/<id>/export`).
+- When combined with `--serve-bin`, modern browsers see the conversation review UI (with a download link in the header), while classic Mac browsers (e.g., Internet Explorer 3.x/4.x or Netscape on 68k/PPC) automatically receive the lightweight HTML download page at `/` (also available directly at `/download`).
 
 Coaching policy options (applied by the relay using the client's `X-Scimitar-Mode` header):
 
@@ -115,8 +120,18 @@ Coaching policy options (applied by the relay using the client's `X-Scimitar-Mod
 Evidence and verification options:
 
 - `--evidence-tags <auto|on|off>` (`SCIMITAR_EVIDENCE_TAGS`): `auto` (default) adds the `[FACT]`/`[STEP]`/`[ASSUMPTION]`/`[CHECK]` tagging contract only when the client sends `X-Scimitar-Evidence: 1`; `on` adds it unless the client opts out (or the policy is locked); `off` never adds it.
-- `--critic-model <model>` (`SCIMITAR_CRITIC_MODEL`): optional model used for `/check` verification requests (`X-Scimitar-Op: check`); defaults to the request's model.
+- `--critic-model <model>` (`SCIMITAR_CRITIC_MODEL`): optional model override for `/check` verification requests (`X-Scimitar-Op: check`); defaults to the request's model.
 - `POST /v1/scimitar/check` is also accepted (even under `--coach-policy-lock`) with either OpenAI `messages` or `{"user_prompt", "assistant_reply", "claim"}` and is forwarded to the upstream chat completions endpoint. On every check request the relay drops client `system`/`developer`/`tool` messages and `tools`/`tool_choice`/`functions`, so its critic prompt is the only system message. The critic only audits an existing reply and won't solve new questions. With `--coach-policy-lock` and an active policy, the client's turns are also flattened into one labelled "material to audit" user message.
+
+Relay tests and service deployment:
+
+```sh
+# Run the relay test suite (Python 3 stdlib only)
+python3 -m unittest discover -s relay -p 'test_*.py'
+
+# Deploy as a background service (systemd --user on Linux or LaunchAgent on macOS) over SSH
+./scripts/deploy_relay.sh --host user@lan-host --upstream http://127.0.0.1:11434
+```
 
 ### 3. Deploy to Your Classic Mac
 
