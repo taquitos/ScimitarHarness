@@ -1,5 +1,12 @@
 # ScimitarHarness
 
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" height="20"></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/Mac%20OS-7.x%20%E2%80%93%208.1-6b7280.svg" alt="Platform: 68k Mac" height="20"></a><br>
+  <a href="https://mydoghatestechnology.com/"><img src="https://img.shields.io/badge/by-My%20Dog%20Hates%20Technology-111827.svg" alt="My Dog Hates Technology" height="20"></a>
+  <a href="https://x.com/taquitos"><img src="https://img.shields.io/badge/X-@taquitos-000000.svg?logo=x&logoColor=white" alt="X @taquitos" height="20"></a>
+</p>
+
 A lightweight, native 68k classic Macintosh AI chat harness (System 7 / Mac OS 8.1) built with [Retro68](https://github.com/autc04/Retro68), paired with a zero-dependency Python 3 **LAN Harness Relay** ([`relay/scimitar_relay.py`](relay/scimitar_relay.py)).
 
 ScimitarHarness talks over classic **MacTCP (`.IPP`)** to any OpenAI-compatible HTTP/1.0 Server-Sent Events (`text/event-stream`) endpoint (`POST /v1/chat/completions`) and streams responses live into a flicker-free, double-buffered Color QuickDraw chat bubble view.
@@ -202,6 +209,10 @@ harness_prompt=Session context: ScimitarHarness on a classic 68k Macintosh (640x
 - **Offscreen Color QuickDraw (`src/chatview.c`)**: Renders chat bubbles and status animations into offscreen `GWorld`s allocated in Mac OS Temporary Memory (`useTempMem`, keeping the application heap free for Open Transport) and blits with `CopyBits` for smooth ~10 FPS animations without flicker on 68k hardware.
 - **Single-stream MacTCP reuse (`src/mactcp.c`)**: Keeps one `TCPCreate` stream across turns and resets it with `TCPClose` + `TCPAbort` after each response so Open Transport's MacTCP compatibility layer never exhausts stream slots (`-23009`).
 
+## Author
+
+Built by [My Dog Hates Technology](https://mydoghatestechnology.com/) · [@taquitos on X](https://x.com/taquitos)
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — Copyright (c) 2026 MyDogHatesTechnology LLC
