@@ -1,10 +1,26 @@
 # ScimitarHarness
 
-A lightweight, native 68k classic Macintosh AI chat harness (System 7 / Mac OS 8.1) built with [Retro68](https://github.com/autc04/Retro68).
+A lightweight, native 68k classic Macintosh AI chat harness (System 7 / Mac OS 8.1) built with [Retro68](https://github.com/autc04/Retro68), paired with a zero-dependency Python 3 **LAN Harness Relay** ([`relay/scimitar_relay.py`](relay/scimitar_relay.py)).
 
 ScimitarHarness talks over classic **MacTCP (`.IPP`)** to any OpenAI-compatible HTTP/1.0 Server-Sent Events (`text/event-stream`) endpoint (`POST /v1/chat/completions`) and streams responses live into a flicker-free, double-buffered Color QuickDraw chat bubble view.
 
 Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II) and designed to work on any 68k Mac or emulator with MacTCP or Open Transport TCP/IP.
+
+| ScimitarHarness on Mac OS 8.1 | Harness Relay — Conversation Review UI |
+| --- | --- |
+| ![ScimitarHarness running on Mac OS 8.1 showing evidence-tagged Socratic coaching bubbles](screenshots/scimitar-chat.png) | ![ScimitarHarness LAN Relay web UI reviewing logged conversations, thinking traces, and evidence tags](screenshots/scimitar-relay-ui.png) |
+
+## Why the Harness Relay (`relay/scimitar_relay.py`) Is Needed
+
+In practice, you should run the included [**Harness Relay (`relay/scimitar_relay.py`)**](relay/scimitar_relay.py) on a modern host on your LAN (macOS, Linux, or Raspberry Pi) between your classic Mac and your LLM backend. Classic 68k Macintosh networking cannot safely or reliably talk directly to modern AI endpoints on its own—the relay provides five essential capabilities:
+
+1. **TLS / HTTPS termination:** Classic MacTCP / Open Transport on 68k Macs cannot negotiate modern TLS 1.2/1.3 HTTPS. The relay accepts plain HTTP/1.0 from the classic Mac and forwards over HTTPS (or to loopback/SSH-tunneled local servers).
+2. **Server-side API key isolation:** Keeps Bearer API keys on the modern LAN host (`--api-key-file` or `SCIMITAR_API_KEY`) instead of storing credentials in plaintext on a classic Mac disk.
+3. **Embedded NAT & MacTCP stream pacing:** Gently paces SSE lines (`--pace-ms`, default `15` ms) and over-the-air MacBinary downloads (`1 KiB / 60 ms`) so small embedded NAT RX queues (such as `M5Tab-Macintosh`'s ESP32-P4 Wi-Fi router) do not drop packets.
+4. **Server-enforced coaching policies, evidence tags & `/check` critic:** Enforces `--coach-policy` / `--coach-policy-lock`, injects the `[FACT]`/`[STEP]`/`[ASSUMPTION]`/`[CHECK]` tagging contract (`--evidence-tags`), and runs isolated `/check` verification passes with an optional `--critic-model`.
+5. **Conversation logging, review web UI & OTA deployment:** `--log-db` records conversations, thinking traces, tool calls, and `/check` audits to SQLite and serves the read-only review webpage (pictured above) with Markdown export, while `--serve-bin` lets classic Mac browsers download updated `ScimitarHarness.bin` builds directly over plain HTTP.
+
+> Only an unauthenticated, plain-HTTP local LAN LLM server (for example, Ollama or `llama-server` bound directly to `0.0.0.0` without coaching-policy enforcement, `/check` critic isolation, or conversation logging) can be targeted directly from **File → Settings...** without the relay.
 
 ## Features
 
@@ -65,7 +81,7 @@ Tested on Mac OS 8.1 running on an M5Stack Tab5 (`M5Tab-Macintosh` / Basilisk II
 - **Coaching modes (`/mode`)**: each chat has its own mode, shown as a tag in the status bar and sent on every request as `X-Scimitar-Mode: <coach|socratic|sparring|reference>` plus `X-Scimitar-Op: <chat|title|compact|check>` and `X-Scimitar-Evidence: <1|0>` (the **Evidence tags** Settings toggle). Use `/mode` to show the current mode or `/mode <coach|socratic|sparring|reference>` (`ref` is accepted as an alias) to change it for the active chat; new chats start from the **Settings...** default. The mode is stored with the chat, and existing chat/archive files from older builds load unchanged using the default mode. The relay turns the mode into a coaching system prompt (see below).
 - **Evidence tags**: when **Evidence tags** is enabled in **Settings...**, every request carries `X-Scimitar-Evidence: 1` so a relay running with `--evidence-tags auto|on` can ask the model to start paragraphs with `[FACT]`, `[STEP]`, `[ASSUMPTION]`, or `[CHECK]`. Assistant and Verification bubbles render each tagged paragraph with a tinted row, a 3px left accent bar, and a colored tag prefix (`[FACT]` blue, `[STEP]` indigo, `[ASSUMPTION]` amber, `[CHECK]` green). Tags are plain text, matched case-insensitively at the start of a paragraph; untagged text and models that ignore the tags render exactly as before.
 - **Verification (`/check [claim]`)**: runs a skeptical second pass over the latest assistant reply and streams the result into an amber **Verification** bubble. `/check` verifies the whole reply; `/check <claim>` focuses the verifier on one specific claim. The request is sent with `X-Scimitar-Op: check` and carries the original question plus the reply (and optional claim). With `scimitar_relay.py` the relay swaps in its critic prompt and optional `--critic-model`; without a relay a built-in fallback verifier prompt is used. The verification is shown and saved/exported with the chat (as `Verification`) but is **not** added to the conversation history, so normal chat context and repeated `/check` calls keep referencing the real assistant reply. With no assistant reply yet, `/check` explains that nothing is available to check.
-- **Optional LAN HTTP/HTTPS relay (`relay/scimitar_relay.py`)**: zero-dependency Python 3 bridge so classic 68k Macs without modern TLS (or without storing API keys on the Mac) can talk to HTTPS APIs, authenticated backends, or loopback SSH tunnels.
+- **Harness Relay (`relay/scimitar_relay.py`)**: zero-dependency Python 3 LAN bridge providing HTTPS termination, server-side API key storage, NAT/MacTCP SSE pacing, enforced coaching policies, `/check` critic isolation, SQLite conversation logging with a modern review webpage, and over-the-air MacBinary deployment.
 
 ## Quick Start
 
@@ -81,11 +97,9 @@ Outputs:
 - `build/ScimitarHarness.bin` — MacBinary II application (`APPL`)
 - `build/ScimitarHarness.dsk` — 800K HFS disk image containing `ScimitarHarness`
 
-### 2. Run the Relay (Optional)
+### 2. Run the Harness Relay (`relay/scimitar_relay.py`)
 
-If your LLM backend already listens over plain HTTP on your LAN without authentication (for example, Ollama or `llama-server` bound to `0.0.0.0`), you can point ScimitarHarness straight at it in **File → Settings...** (`⌘,`).
-
-If your backend uses **HTTPS**, binds to **loopback / an SSH tunnel**, or requires an **API key** that you prefer not to store on the classic Mac, run the included relay on a modern host on the same LAN:
+Run [`relay/scimitar_relay.py`](relay/scimitar_relay.py) on a modern machine on the same LAN as your classic Mac. See [Why the Harness Relay Is Needed](#why-the-harness-relay-relayscimitar_relaypy-is-needed) above — it is required for HTTPS endpoints, API key isolation, NAT stream pacing, server-enforced coaching policies, `/check` critic passes, and conversation logging (only unauthenticated plain-HTTP LAN servers can be connected directly without it).
 
 ```sh
 # Local Ollama
